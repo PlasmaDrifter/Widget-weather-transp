@@ -24,6 +24,11 @@ import QtQuick.Layouts
 Item {
     id: fullRepresentation
 
+    onVisibleChanged: {
+        if (visible)
+            main.updateLastReloadedText()
+    }
+
     Rectangle {
         anchors.fill: parent
         color: "black"

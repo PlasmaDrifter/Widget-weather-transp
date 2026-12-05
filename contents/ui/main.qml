@@ -349,6 +349,7 @@ PlasmoidItem {
         dbgprint2("dataLoadedFromInternet")
         dbgprint("Data Loaded From Internet successfully")
 
+        loadingDataComplete = true
         loadingData.lastloadingSuccessTime = dateNow()
         loadingData.loadingDatainProgress = false
         loadingData.nextReload = dateNow() + timerData.reloadIntervalMs
@@ -388,7 +389,9 @@ PlasmoidItem {
     }
     function updateCompactItem(){
         dbgprint2("updateCompactItem")
-        dbgprint(JSON.stringify(currentWeatherModel))
+        if (debugLogging) {
+            dbgprint(JSON.stringify(currentWeatherModel))
+        }
         let icon = currentWeatherModel.iconName
         iconNameStr = (icon > 0) ? IconTools.getIconCode(icon, currentPlace.providerId, currentWeatherModel.isDay) : '\uf07b'
         var temp = Number(currentWeatherModel.temperature)
@@ -504,9 +507,11 @@ PlasmoidItem {
         if (cacheContent) {
             try {
                 cacheData.cacheMap = JSON.parse(cacheContent)
-                dbgprint("cacheMap initialized - keys:")
-                for (var key in cacheData.cacheMap) {
-                    dbgprint("  " + key + ", data: " + cacheData.cacheMap[key])
+                if (debugLogging) {
+                    dbgprint("cacheMap initialized - keys:")
+                    for (var key in cacheData.cacheMap) {
+                        dbgprint("  " + key + ", data: " + cacheData.cacheMap[key])
+                    }
                 }
             } catch (error) {
                 dbgprint("error parsing cacheContent")
@@ -568,6 +573,7 @@ PlasmoidItem {
         dbgprint(nextDaysModelData.length)
         nextDaysCount = nextDaysModel.count
         cacheData.alreadyLoadedFromCache = true
+        loadingDataComplete = true
 
         updateCompactItem()
         refreshTooltipSubText()
@@ -602,20 +608,24 @@ PlasmoidItem {
 
 
     Timer {
-        interval: 30000
+        interval: loadingData.loadingDatainProgress ? 15000 : 60000
         running: true
         repeat: true
         onTriggered: {
-            dbgprint2("Timer Triggered")
-            var now=dateNow()
-            dbgprint("*** loadingData Flag : " + loadingData.loadingDatainProgress)
-            dbgprint("*** loadingData failedAttemptCount : " + loadingData.failedAttemptCount)
-            dbgprint("*** Last Load Success: " + (loadingData.lastloadingSuccessTime))
-            dbgprint("*** Next Load Due    : " + (currentPlace.nextReload))
-            dbgprint("*** Time Now         : " + now)
-            dbgprint("*** Next Load in     : " + Math.round((currentPlace.nextReload - now) / 1000) + " sec = "+ ((currentPlace.nextReload - now) / 60000).toFixed(2) + " min")
+            var now = dateNow()
+            if (debugLogging) {
+                dbgprint2("Timer Triggered")
+                dbgprint("*** loadingData Flag : " + loadingData.loadingDatainProgress)
+                dbgprint("*** loadingData failedAttemptCount : " + loadingData.failedAttemptCount)
+                dbgprint("*** Last Load Success: " + (loadingData.lastloadingSuccessTime))
+                dbgprint("*** Next Load Due    : " + (currentPlace.nextReload))
+                dbgprint("*** Time Now         : " + now)
+                dbgprint("*** Next Load in     : " + Math.round((currentPlace.nextReload - now) / 1000) + " sec = "+ ((currentPlace.nextReload - now) / 60000).toFixed(2) + " min")
+            }
 
-            updateLastReloadedText()
+            if (inTray || main.expanded) {
+                updateLastReloadedText()
+            }
             // if ((loadingData.lastloadingSuccessTime === 0) && (updatingPaused)) {
                 // currentPlace.nextReload=now + 60000()
             // }

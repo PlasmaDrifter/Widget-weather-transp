@@ -104,7 +104,10 @@ Loader {
             }
         }
 
-        onEntered: main.refreshTooltipSubText()
+        onEntered: {
+            main.updateLastReloadedText()
+            main.refreshTooltipSubText()
+        }
 
         PlasmaCore.ToolTipArea {
             id: toolTipArea

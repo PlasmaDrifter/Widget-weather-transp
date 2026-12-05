@@ -56,7 +56,10 @@ Loader {
             }
         }
 
-        onEntered: main.refreshTooltipSubText()
+        onEntered: {
+            main.updateLastReloadedText()
+            main.refreshTooltipSubText()
+        }
 
     }
     Component.onCompleted: {
