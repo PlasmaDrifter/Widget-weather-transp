@@ -17,6 +17,20 @@ Item {
 
     property bool weatherDataFlag: false
     property bool sunRiseSetFlag: false
+    property var activeXhrs: []
+
+    function abortRequests() {
+        var xhrs = activeXhrs || []
+        activeXhrs = []
+        for (var i = 0; i < xhrs.length; i++) {
+            try {
+                if (xhrs[i] && typeof xhrs[i].abort === 'function') {
+                    xhrs[i].abort()
+                }
+            } catch (e) {
+            }
+        }
+    }
 
     function getCreditLabel(placeIdentifier) {
         return i18n("Forecast data provided by the Norwegian Meteorological Institute")
@@ -62,7 +76,8 @@ Item {
         }
         dbgprint("Downloading Sunrise / Sunset Data from: " + TZURL)
         var xhr1 = DataLoader.fetchJsonFromInternet(TZURL, successSRAS, onFetchFailed)
-        return [xhr1]
+        activeXhrs = [xhr1]
+        return activeXhrs
 
         function successWeather(jsonString) {
             var readingsArray = JSON.parse(jsonString)
@@ -127,7 +142,7 @@ Item {
             let offset = 0
             switch (main.timezoneType) {
                 case (0):
-                    offset = dataSource.data["Local"]["Offset"]
+                    offset = main.getLocalOffsetSec()
                     break;
                 case (1):
                     offset = 0
@@ -137,13 +152,19 @@ Item {
                     break;
             }
 
-            let wd = readingsArray.properties.timeseries
+            let wd = (readingsArray && readingsArray.properties && Array.isArray(readingsArray.properties.timeseries)) ? readingsArray.properties.timeseries : []
+            if (wd.length === 0) {
+                dbgprint("nextDaysModel Count: 0")
+                return
+            }
             let wdPtr = 0
             var localTime =  UnitUtils.convertDate(new Date(wd[wdPtr].time), 2, currentPlace.timezoneOffset)
             var displayTime = UnitUtils.convertDate(new Date(wd[wdPtr].time), main.timezoneType, offset)
             while ((wdPtr < wd.length) && ((displayTime.getHours() - 3) % 6 ) != 0) {
-
                 wdPtr++
+                if (wdPtr >= wd.length) {
+                    break
+                }
                 displayTime = UnitUtils.convertDate(new Date(wd[wdPtr].time), main.timezoneType, offset)
             }
             let x = 0
@@ -158,7 +179,7 @@ Item {
             var ss = Date.parse(sunset1) / 1000
             var sr = Date.parse(sunrise1) / 1000
 
-            while (wd[wdPtr].data.next_1_hours !== undefined) {
+            while ((wdPtr < wd.length) && wd[wdPtr].data && wd[wdPtr].data.next_1_hours !== undefined) {
                 localTime = UnitUtils.convertDate(new Date(wd[wdPtr].time), 2, currentPlace.timezoneOffset)
                 displayTime = UnitUtils.convertDate(new Date(wd[wdPtr].time), main.timezoneType, offset)
                 let lt = Date.parse(localTime) / 1000
@@ -189,7 +210,7 @@ Item {
                 wdPtr++
             }
 
-            while ((wdPtr < wd.length) && (wd[wdPtr].data.next_6_hours !== undefined))
+            while ((wdPtr < wd.length) && wd[wdPtr].data && (wd[wdPtr].data.next_6_hours !== undefined))
             {
                 let t = new Date(wd[wdPtr].time)
                 t.setHours(t.getHours() + 3)
@@ -243,7 +264,7 @@ Item {
             var precipitation_unit = readingsArray.properties.meta.units["precipitation_amount"]
             var counter = 0
             var i = 1
-            while (readingsArray.properties.timeseries[i].data.next_1_hours) {
+            while ((i < readingsLength) && readingsArray.properties.timeseries[i].data && readingsArray.properties.timeseries[i].data.next_1_hours) {
                 var obj = readingsArray.properties.timeseries[i]
                 var dateTo = parseISOString(obj.time)
                 var wd = obj.data.instant.details["wind_from_direction"]
@@ -298,11 +319,10 @@ Item {
         function successSRAS(jsonString) {
             dbgprint2("successSRAS")
             var readingsArray = JSON.parse(jsonString)
-            dbgprint("Sunrise:" + JSON.stringify(readingsArray.properties.sunrise))
             let offset = 0
             switch (main.timezoneType) {
                 case (0):
-                    offset = dataSource.data["Local"]["Offset"]
+                    offset = main.getLocalOffsetSec()
                     break;
                 case (1):
                     offset = 0
@@ -312,12 +332,22 @@ Item {
                     break;
             }
 
-            if ((readingsArray.properties !== undefined)) {
+            if (readingsArray && readingsArray.properties && readingsArray.properties.sunrise && readingsArray.properties.sunset) {
+                dbgprint("Sunrise:" + JSON.stringify(readingsArray.properties.sunrise))
                 currentWeatherModel.sunRise = new Date(readingsArray.properties.sunrise.time)
                 currentWeatherModel.sunSet = new Date(readingsArray.properties.sunset.time)
 
                 currentWeatherModel.sunRiseTime = UnitUtils.convertDate(currentWeatherModel.sunRise, main.timezoneType, offset).toTimeString()
                 currentWeatherModel.sunSetTime = UnitUtils.convertDate(currentWeatherModel.sunSet, main.timezoneType, offset).toTimeString()
+            } else if (readingsArray && readingsArray.results && readingsArray.results.sunrise && readingsArray.results.sunset) {
+                dbgprint("Sunrise (sunrise-sunset.org):" + JSON.stringify(readingsArray.results.sunrise))
+                currentWeatherModel.sunRise = new Date(readingsArray.results.sunrise)
+                currentWeatherModel.sunSet = new Date(readingsArray.results.sunset)
+
+                currentWeatherModel.sunRiseTime = UnitUtils.convertDate(currentWeatherModel.sunRise, main.timezoneType, offset).toTimeString()
+                currentWeatherModel.sunSetTime = UnitUtils.convertDate(currentWeatherModel.sunSet, main.timezoneType, offset).toTimeString()
+            } else {
+                dbgprint("Sunrise/Sunset data missing in response")
             }
             dbgprint(JSON.stringify(currentWeatherModel))
             sunRiseSetFlag = true
@@ -327,6 +357,8 @@ Item {
             }
             dbgprint("Downloading Weather Data from: " + weatherURL)
             var xhr2 = DataLoader.fetchJsonFromInternet(weatherURL, successWeather, onFetchFailed)
+            activeXhrs.push(xhr2)
+            return xhr2
         }
 
         function onFetchFailed() {
@@ -346,10 +378,6 @@ Item {
             let sign = (seconds >= 0) ? "+" : "-"
             return(sign + hrs + ":" + mins)
         }
-    }
-
-    function reloadMeteogramImage(placeIdentifier) {
-        main.overviewImageSource = ""
     }
 
     function geticonNumber(text) {

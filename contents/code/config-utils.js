@@ -1,5 +1,13 @@
 function getPlacesArray() {
     var cfgPlaces = plasmoid.configuration.places
-//     print('Reading places from configuration: ' + cfgPlaces)
-    return JSON.parse(cfgPlaces)
+    if (!cfgPlaces) {
+        return []
+    }
+    try {
+        var parsed = JSON.parse(cfgPlaces)
+        return Array.isArray(parsed) ? parsed : []
+    } catch (e) {
+        console.log("[weatherWidget] Failed to parse places config:", e)
+        return []
+    }
 }

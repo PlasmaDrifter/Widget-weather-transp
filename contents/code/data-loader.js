@@ -1,4 +1,16 @@
 
+function _log(msg) {
+    if (typeof dbgprint === 'function') {
+        dbgprint(msg)
+    }
+}
+
+function _log2(msg) {
+    if (typeof dbgprint2 === 'function') {
+        dbgprint2(msg)
+    }
+}
+
 function getLastReloadedTimeText(lastReloaded) {
     var mins = lastReloaded / 60000
     if (mins <= 180) {
@@ -18,25 +30,19 @@ function getLastReloadedTimeText(lastReloaded) {
     return i18n("long ago")
 }
 
-function scheduleDataReload() {
-    var now = new Date().getTime()
-    loadingError = true
-    return now + 600000
-}
-
 function getReloadedAgoMs(lastReloaded) {
     if (!lastReloaded) {
-        lastReloaded = 0
+        return Date.now()
     }
-    return new Date().getTime() - lastReloaded
+    return Date.now() - lastReloaded
 }
 
 function getPlasmoidStatus(lastReloaded, inTrayActiveTimeoutSec) {
-    dbgprint2("getPlasmoidStatus")
-    dbgprint("lastReloaded=" + lastReloaded)
-    dbgprint("inTrayActiveTimeoutSec=" + inTrayActiveTimeoutSec)
+    _log2("getPlasmoidStatus")
+    _log("lastReloaded=" + lastReloaded)
+    _log("inTrayActiveTimeoutSec=" + inTrayActiveTimeoutSec)
     var reloadedAgoMs = getReloadedAgoMs(lastReloaded)
-    dbgprint("reloadedAgoMs=" + reloadedAgoMs)
+    _log("reloadedAgoMs=" + reloadedAgoMs)
     if (reloadedAgoMs < inTrayActiveTimeoutSec * 1000) {
         return PlasmaCore.Types.ActiveStatus
     } else {
@@ -48,90 +54,66 @@ function generateCacheKey(placeIdentifier) {
     return 'cache_' + Qt.md5(placeIdentifier)
 }
 
-function isXmlStringValid(xmlString) {
-    return xmlString.indexOf('<?xml ') === 0 || xmlString.indexOf('<weatherdata>') === 0 || xmlString.indexOf('<current>') === 0
-}
-
-function fetchXmlFromInternet(getUrl, successCallback, failureCallback) {
+function fetchJsonFromInternet(getUrl, successCallback, failureCallback, timeoutMs) {
+    _log2("fetchJsonFromInternet")
     var xhr = new XMLHttpRequest()
-    xhr.onreadystatechange = function () {
-        if (xhr.readyState !== XMLHttpRequest.DONE) {
-            dbgprint(xhr.readyState)
+    var settled = false
+
+    function failOnce() {
+        if (settled) {
             return
         }
-
-        if (xhr.status !== 200) {
-            dbgprint('ERROR - status: ' + xhr.status)
-            dbgprint('ERROR - responseText: ' + xhr.responseText)
+        settled = true
+        if (typeof failureCallback === 'function') {
             failureCallback()
-            return
         }
-
-        // success
-        dbgprint('successfully loaded from the internet')
-        dbgprint('successfully of url-call: ' + getUrl)
-//        dbgprint('responseText: ' + xhr.responseText)
-
-        var xmlString = xhr.responseText
-        if (!DataLoader.isXmlStringValid(xmlString)) {
-            dbgprint('incoming xmlString is not valid: ' + xmlString)
-            failureCallback()
-            return
-        }
-        dbgprint('incoming text seems to be valid')
-
-        successCallback(xmlString)
     }
-    dbgprint('GET url opening: ' + getUrl)
-    xhr.open('GET', getUrl)
-    dbgprint('GET url sending: ' + getUrl)
-    xhr.send()
 
-    dbgprint('GET called for url: ' + getUrl)
-    return xhr
-}
-
-function fetchJsonFromInternet(getUrl, successCallback, failureCallback) {
-    dbgprint2("fetchJsonFromInternet")
-    var xhr = new XMLHttpRequest()
-    xhr.timeout = loadingData.loadingDataTimeoutMs;
-    dbgprint('GET url opening: ' + getUrl)
-    xhr.open('GET', getUrl)
-    xhr.setRequestHeader("User-Agent","Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 ")
-    dbgprint('GET url sending: ' + getUrl)
-    xhr.send()
+    xhr.timeout = (timeoutMs !== undefined && timeoutMs > 0)
+        ? timeoutMs
+        : ((typeof loadingData !== 'undefined' && loadingData && loadingData.loadingDataTimeoutMs) ? loadingData.loadingDataTimeoutMs : 15000)
 
     xhr.ontimeout = () => {
-        dbgprint('ERROR - timeout: ' + xhr.status)
-        failureCallback()
+        _log('ERROR - timeout: ' + xhr.status)
+        failOnce()
     }
 
-    xhr.onerror = (event) => {
-        dbgprint('ERROR - status: ' + xhr.status)
-        dbgprint('ERROR - responseText: ' + xhr.responseText)
-        failureCallback()
+    xhr.onerror = () => {
+        _log('ERROR - status: ' + xhr.status)
+        _log('ERROR - responseText: ' + xhr.responseText)
+        failOnce()
     }
 
-    // success
     xhr.onload = () => {
-        dbgprint('status: ' + xhr.status)
+        if (settled) {
+            return
+        }
+        _log('status: ' + xhr.status)
         if (xhr.status !== 200) {
-            dbgprint('ERROR - HTTP status: ' + xhr.status)
-            failureCallback()
+            _log('ERROR - HTTP status: ' + xhr.status)
+            failOnce()
             return
         }
 
         var jsonString = xhr.responseText
-        if (!DataLoader.isJsonString(jsonString)) {
-            dbgprint('incoming jsonString is not valid: ' + jsonString)
-            failureCallback()
+        if (!isJsonString(jsonString)) {
+            _log('incoming jsonString is not valid: ' + jsonString)
+            failOnce()
             return
         }
-        dbgprint('incoming text seems to be valid')
-
-        successCallback(jsonString)
+        _log('incoming text seems to be valid')
+        settled = true
+        if (typeof successCallback === 'function') {
+            successCallback(jsonString)
+        }
     }
-    dbgprint('GET called for url: ' + getUrl)
+
+    _log('GET url opening: ' + getUrl)
+    xhr.open('GET', getUrl)
+    xhr.setRequestHeader("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 ")
+    _log('GET url sending: ' + getUrl)
+    xhr.send()
+    _log('GET called for url: ' + getUrl)
     return xhr
 }
 

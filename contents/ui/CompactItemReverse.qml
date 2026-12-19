@@ -18,7 +18,7 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.components 3.0 as PlasmaComponents
 import org.kde.plasma.core 2.0 as PlasmaCore
-import Qt5Compat.GraphicalEffects
+import QtQuick.Effects
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.plasmoid
 import "../code/icons.js" as IconTools
@@ -90,7 +90,7 @@ GridLayout {
                 weight: Font.Normal
                 family: widgetFontName
                 pixelSize: widgetFontSize
-                pointSize: 0 // we need to unset pointSize otherwise it breaks the Text.Fit size mode
+                pointSize: -1 // unset pointSize so pixelSize / Text.Fit work cleanly
             }
             minimumPixelSize: Math.round(Kirigami.Units.gridUnit / 2)
             fontSizeMode: textSizeMode === 0 ? (iconAndText.vertical ? Text.HorizontalFit : Text.VerticalFit) : Text.FixedSize
@@ -102,15 +102,17 @@ GridLayout {
             anchors.fill: parent
         }
 
-        DropShadow {
+        Loader {
             anchors.fill: temperatureText
-            radius: 3
-            samples: 16
-            spread: 0.8
-            fast: true
-            color: Kirigami.Theme.textColor
-            source: temperatureText
-            visible: textVisible ? plasmoid.configuration.textDropShadow : false
+            active: textVisible && plasmoid.configuration.textDropShadow
+            sourceComponent: MultiEffect {
+                source: temperatureText
+                shadowEnabled: true
+                shadowColor: Kirigami.Theme.textColor
+                shadowBlur: 0.4
+                shadowHorizontalOffset: 0
+                shadowVerticalOffset: 0
+            }
         }
 
     }
@@ -144,7 +146,7 @@ GridLayout {
                 weight: Font.Normal
                 family: 'weathericons'
                 pixelSize: widgetIconSize
-                pointSize: 0 // we need to unset pointSize otherwise it breaks the Text.Fit size mode
+                pointSize: -1 // unset pointSize so pixelSize / Text.Fit work cleanly
             }
             minimumPixelSize: Math.round(Kirigami.Units.gridUnit / 2)
             fontSizeMode: iconSizeMode === 0 ? (iconAndText.vertical ? Text.HorizontalFit : Text.VerticalFit) : Text.FixedSize
@@ -156,15 +158,17 @@ GridLayout {
             anchors.fill: parent
         }
 
-        DropShadow {
+        Loader {
             anchors.fill: compactWeatherIcon
-            radius: 3
-            samples: 16
-            spread: 0.8
-            fast: true
-            color: Kirigami.Theme.textColor
-            source: compactWeatherIcon
-            visible: iconVisible ? plasmoid.configuration.iconDropShadow : false
+            active: iconVisible && plasmoid.configuration.iconDropShadow
+            sourceComponent: MultiEffect {
+                source: compactWeatherIcon
+                shadowEnabled: true
+                shadowColor: Kirigami.Theme.textColor
+                shadowBlur: 0.4
+                shadowHorizontalOffset: 0
+                shadowVerticalOffset: 0
+            }
         }
 
     }

@@ -19,16 +19,33 @@ import QtQuick.Window
 import QtQml.Models
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.components as PlasmaComponents
-import Qt5Compat.GraphicalEffects
 import QtQuick.Controls
+import QtQuick.Effects
 import org.kde.kirigami as Kirigami
 import "../code/unit-utils.js" as UnitUtils
 import "../code/icons.js" as IconTools
 
 Item {
+    id: meteogramRoot
     visible: true
     width: imageWidth
-    height: imageHeight + labelHeight// Day Label + Time Label
+    height: imageHeight + labelHeight // Day Label + Time Label
+
+    readonly property bool canDraw: visible && (Window.window ? Window.window.visible : main.expanded)
+    property bool dirty: false
+
+    onCanDrawChanged: {
+        if (canDraw && dirty) {
+            dirty = false
+            rebuildMeteogramLocally()
+        }
+    }
+
+    Component.onCompleted: {
+        if (meteogramModel.count > 0) {
+            rebuildMeteogramLocally()
+        }
+    }
 
     property int widgetWidth: main.widgetWidth
     property int widgetHeight: main.widgetHeight
@@ -55,7 +72,9 @@ Item {
     property bool meteogramModelChanged: main.meteogramModelChanged
 
     property int temperatureYGridCount: 21   // Number of vertical grid Temperature elements
-    property double temperatureIncrementDegrees: 0 // Major Step - How much each Temperature grid element rises by in Degrees
+    property int temperatureStep: 1          // Degrees C per grid row (scales automatically for wide ranges)
+    property double temperatureTopValue: 20  // Top row temperature in degrees C
+    property double temperatureIncrementDegrees: 0 // Major Step offset (kept for compatibility)
     property double temperatureIncrementPixels: imageHeight / (temperatureYGridCount - 1)  // Major Step - How much each Temperature grid element rises by in Pixels
 
     property int pressureSizeY: 101     // Number of virtual grid Pressure Elements
@@ -84,8 +103,8 @@ Item {
 
     property double sampleWidth: imageWidth / Math.max(1, meteogramModel.count - 1)
 
-    property var dynamicTempCurves: []
-    property var dynamicPressCurves: []
+    property var tempCurvePoints: []
+    property var pressCurvePoints: []
 
     property int temperatureType: main.temperatureType
     property int timezoneType: main.timezoneType
@@ -94,12 +113,17 @@ Item {
     property int precType: main.precType
 
     function rebuildMeteogramLocally() {
+        if (!canDraw) {
+            dirty = true
+            return
+        }
+        dirty = false
         if (meteogramModel.count === 0) {
             clearCanvas()
             return
         }
-        buildMetogramData()
         processMeteogramData()
+        buildMetogramData()
         buildCurves()
     }
 
@@ -128,7 +152,7 @@ Item {
 
     onTemperatureTypeChanged: {
         dbgprint2('TemperatureType changed')
-        rebuildMeteogramLocally()
+        // Axis labels bind reactively to temperatureType; no curve rebuild required.
     }
 
     onTimezoneTypeChanged: {
@@ -138,7 +162,7 @@ Item {
 
     onPressureTypeChanged: {
         dbgprint2('PressureType changed')
-        rebuildMeteogramLocally()
+        // Pressure axis labels bind reactively to pressureType.
     }
 
     onPrecTypeChanged: {
@@ -148,7 +172,7 @@ Item {
 
     onWindSpeedTypeChanged: {
         dbgprint2('WindSpeedType changed')
-        rebuildMeteogramLocally()
+        // Wind tooltips bind reactively to windSpeedType.
     }
 
 
@@ -157,15 +181,6 @@ Item {
     }
     ListModel {
         id: hourGridModel
-    }
-    ListModel {
-        id: bufferGridModel
-    }
-    ListModel {
-        id: actualWeatherModel
-    }
-    ListModel {
-        id: nextDaysModel
     }
 
     TextMetrics {
@@ -224,7 +239,7 @@ Item {
                 color: gridColor
             }
             PlasmaComponents.Label {
-                text: UnitUtils.getTemperatureNumberExt(-temperatureIncrementDegrees + (temperatureYGridCount - num), temperatureType)
+                text: UnitUtils.getTemperatureNumberExt(temperatureTopValue - (num * temperatureStep), temperatureType)
                 height: labelHeight
                 width: labelWidth
                 horizontalAlignment: Text.AlignRight
@@ -352,11 +367,11 @@ Item {
                 rotation = (rotation >= 180) ? rotation - 180 : rotation + 180
                 return rotation
             }
-            function windStrength(windspeed,themecolor) {
+            function windStrength(windspeed, themecolor) {
                 var img = "../images/"
                 img += (themecolor) ? "light" : "dark"
-                img += Math.min(5,Math.trunc(windspeed / 5) + 1)
-                return img
+                img += Math.min(5, Math.max(1, Math.trunc(windspeed / 5) + 1))
+                return img + ".svg"
             }
             function precipitationFormat(precFloat) {
                 if (precFloat >= 0.1) {
@@ -455,7 +470,7 @@ Item {
                 font.pointSize: -1
                 width: parent.width
                 anchors.top: parent.top
-                anchors.topMargin: (temperatureYGridCount - (temperature + temperatureIncrementDegrees)) * temperatureIncrementPixels - font.pixelSize * 2.5 + 32
+                anchors.topMargin: ((temperatureTopValue - temperature) / Math.max(1, temperatureStep)) * temperatureIncrementPixels - font.pixelSize * 2.5 + 32
                 anchors.left: verticalLine.left
                 // anchors.leftMargin: currentPlace.providerId === 'om' ? (-8 + (Math.abs(currentPlace.timezoneOffset / 3600) * 0.5)) : -8
                 anchors.leftMargin: currentPlace.providerId === 'om' ? -4 : -8
@@ -499,15 +514,17 @@ Item {
                 // font.bold: true
             }
 
-            DropShadow {
+            Loader {
                 anchors.fill: precipitationLabelLeft
-                radius: 3
-                samples: 16
-                spread: 0.8
-                fast: true
-                color: Kirigami.Theme.backgroundColor
-                source: precipitationLabelLeft
-                visible: precipitationLabelLeft.visible
+                active: precipitationLabelContainer.visible
+                sourceComponent: MultiEffect {
+                    source: precipitationLabelLeft
+                    shadowEnabled: true
+                    shadowColor: Kirigami.Theme.backgroundColor
+                    shadowBlur: 0.4
+                    shadowHorizontalOffset: 0
+                    shadowVerticalOffset: 0
+                }
             }
         }
     }
@@ -515,94 +532,73 @@ Item {
     Item {
         z: 1
         id: canvases
-        anchors.fill: graphArea // graphArea
-        anchors.top: graphArea.top
-        anchors.bottom: graphArea.bottom
+        anchors.fill: graphArea
         clip: true
+
         Canvas {
-            id: meteogramCanvasPressure
+            id: meteogramCanvas
             anchors.fill: parent
             contextType: '2d'
 
-            Path {
-                id: pressurePath
-                startX: 0
+            function strokeSmoothLine(ctx, pts) {
+                if (!pts || pts.length < 2) {
+                    return
+                }
+                ctx.beginPath()
+                ctx.moveTo(pts[0].x, pts[0].y)
+                if (pts.length === 2) {
+                    ctx.lineTo(pts[1].x, pts[1].y)
+                } else {
+                    for (var i = 1; i < pts.length - 1; i++) {
+                        var midX = (pts[i].x + pts[i + 1].x) * 0.5
+                        var midY = (pts[i].y + pts[i + 1].y) * 0.5
+                        ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY)
+                    }
+                    var last = pts[pts.length - 1]
+                    ctx.lineTo(last.x, last.y)
+                }
+                ctx.stroke()
             }
 
-            onPaint: {
-                var ctx=getContext("2d")
-                if (ctx !== null) {
-                    ctx.clearRect(0, 0, width, height)
-                    ctx.clearRect(0, 0, width, height)
+            onWidthChanged: if (meteogramRoot.canDraw) requestPaint()
+            onHeightChanged: if (meteogramRoot.canDraw) requestPaint()
 
+            onPaint: {
+                var ctx = getContext("2d")
+                if (ctx === null) {
+                    return
+                }
+                ctx.clearRect(0, 0, width, height)
+
+                if (pressCurvePoints.length >= 2) {
                     ctx.strokeStyle = pressureColor
                     ctx.lineWidth = 1
-                    ctx.path = pressurePath
-                    ctx.stroke()
-                }
-            }
-        }
-
-        Canvas {
-            id: meteogramCanvasWarmTemp
-            anchors.top: parent.top
-            anchors.topMargin: -parent.anchors.topMargin
-            // clip: false
-            width: parent.width
-            height: bufferArea.height - temperatureIncrementPixels * (temperatureIncrementDegrees - 1) + 0
-
-            onWidthChanged: {
-
-                meteogramCanvasWarmTemp.requestPaint()
-            }
-
-            contextType: '2d'
-
-            Path {
-                id: temperaturePathWarm
-                startX: 0
-            }
-
-            onPaint: {
-                var ctx=getContext("2d")
-                if (ctx !== null) {
-                    ctx.clearRect(0, 0, width, height)
-                    ctx.strokeStyle = temperatureWarmColor
-                    ctx.lineWidth = 2
-                    ctx.path = temperaturePathWarm
-                    ctx.stroke()
-                }
-            }
-        }
-
-        Item {
-
-            anchors.fill: parent
-            anchors.topMargin: meteogramCanvasWarmTemp.height
-            clip: true
-
-            Canvas {
-                id: meteogramCanvasColdTemp
-                anchors.top: parent.top
-                width: imageWidth
-                height: imageHeight
-                anchors.topMargin: -parent.anchors.topMargin
-                contextType: '2d'
-
-                Path {
-                    id: temperaturePathCold
-                    startX: 0
+                    strokeSmoothLine(ctx, pressCurvePoints)
                 }
 
-                onPaint: {
-                    var ctx=getContext("2d")
-                    if (ctx !== null) {
-                        ctx.clearRect(0, 0, width, height)
+                if (tempCurvePoints.length >= 2) {
+                    var rawFreezeY = (temperatureTopValue / Math.max(1, temperatureStep)) * temperatureIncrementPixels
+                    var freezeY = Math.max(0, Math.min(height, rawFreezeY))
 
+                    if (freezeY > 0) {
+                        ctx.save()
+                        ctx.beginPath()
+                        ctx.rect(0, 0, width, freezeY)
+                        ctx.clip()
+                        ctx.strokeStyle = temperatureWarmColor
+                        ctx.lineWidth = 2
+                        strokeSmoothLine(ctx, tempCurvePoints)
+                        ctx.restore()
+                    }
+                    if (freezeY < height) {
+                        ctx.save()
+                        ctx.beginPath()
+                        ctx.rect(0, freezeY, width, height - freezeY)
+                        ctx.clip()
                         ctx.strokeStyle = temperatureColdColor
                         ctx.lineWidth = 2
-                        ctx.path = temperaturePathCold
-                        ctx.stroke()
+                        strokeSmoothLine(ctx, tempCurvePoints)
+                        ctx.restore()
                     }
                 }
             }
@@ -610,9 +606,11 @@ Item {
     }
 
     function repaintCanvas() {
-        meteogramCanvasWarmTemp.requestPaint()
-        meteogramCanvasColdTemp.requestPaint()
-        meteogramCanvasPressure.requestPaint()
+        if (canDraw) {
+            meteogramCanvas.requestPaint()
+        } else {
+            dirty = true
+        }
     }
 
     function parseISOString(s) {
@@ -632,25 +630,28 @@ Item {
         let offset = 0
         switch (main.timezoneType) {
             case (0):
-                offset = dataSource.data["Local"]["timezoneOffset"]
+                offset = main.getLocalOffsetSec()
                 break;
             case (1):
                 offset = 0
                 break;
             case (2):
-                offset = currentPlace.timezoneOffset
+                offset = parseInt(currentPlace.timezoneOffset, 10) || 0
                 break;
         }
 
         while (i < meteogramModel.count) {
             var obj = meteogramModel.get(i)
-            var dateFrom = obj.from
-            var dateTo = obj.to
+            if (!obj || !obj.from || !obj.to) {
+                i++
+                continue
+            }
+            var dateFrom = new Date(obj.from.getTime())
+            var dateTo = new Date(obj.to.getTime())
             dateFrom.setMinutes(0)
             dateFrom.setSeconds(0)
             dateFrom.setMilliseconds(0)
-            var differenceHours = Math.floor((dateTo.getTime() - dateFrom.getTime()) / oneHourMs)
-            // dbgprint(dateFrom + "\t" + dateTo + "\t" + differenceHours)
+            var differenceHours = Math.max(1, Math.floor((dateTo.getTime() - dateFrom.getTime()) / oneHourMs))
             var differenceHoursMid = Math.ceil(differenceHours / 2) - 1
             var wd = obj.windDirection
             var ws = obj.windSpeedMps
@@ -660,7 +661,6 @@ Item {
             var prec = precType === 1 ? (obj.precipitationAvg / 25.4) : obj.precipitationAvg
 
             for (var j = 0; j < differenceHours; j++) {
-                // counter = (prec > 0) ? counter + 1 : 0
                 var preparedDate = new Date(dateFrom.getTime() + (j * oneHourMs))
                 hourGridModel.append({
                                          dateFrom: UnitUtils.convertDate(preparedDate, timezoneType, offset),
@@ -668,9 +668,6 @@ Item {
                                          isDaytime: obj.isDaytime,
                                          temperature: airtmp,
                                          precipitationAvg: parseFloat(prec / differenceHours).toFixed(1),
-                                         // precipitationLabel: precType === 1 ? "in" : "mm",
-                                         // precipitationLabel: (counter === 1) ? precType === 1 ? "in" : "mm" : "",
-                                         // precipitationMax: precType === 1 ? parseFloat((prec / differenceHours) / 25.4).toFixed(1) : parseFloat(prec / differenceHours).toFixed(1),
                                          precipitationPresent: true,
                                          canShowDay: true,
                                          canShowPrec: true,
@@ -679,87 +676,47 @@ Item {
                                          pressureHpa: parseFloat(ap),
                                          differenceHours: differenceHours
                                      })
-                // dbgprint(prec)
-                precChecker = prec.toFixed(1) > 0 ? precChecker + 1 : precChecker
-                // dbgprint(precChecker)
-                if (precChecker > 0) {
-                    precipitationLabelContainer.visible = true
-                } else if (precChecker === 0) {
-                    precipitationLabelContainer.visible = false
-                }
+                precChecker = parseFloat(prec.toFixed(1)) > 0 ? precChecker + 1 : precChecker
             }
             i++
-            
         }
-        // for (i = hourGridModel.count - 5; i < hourGridModel.count; i++) {
-        //     hourGridModel.setProperty(i, 'canShowDay', false)
-        // }
-        // hourGridModel.setProperty(hourGridModel.count - 1, 'canShowPrec', false)
-
-    }
-
-    function destroyCurveObjects() {
-        for (var t = 0; t < dynamicTempCurves.length; t++) {
-            if (dynamicTempCurves[t]) dynamicTempCurves[t].destroy()
-        }
-        for (var p = 0; p < dynamicPressCurves.length; p++) {
-            if (dynamicPressCurves[p]) dynamicPressCurves[p].destroy()
-        }
-        dynamicTempCurves = []
-        dynamicPressCurves = []
+        precipitationLabelContainer.visible = precChecker > 0
     }
 
     function clearCanvas() {
-        temperaturePathWarm.pathElements = []
-        temperaturePathCold.pathElements = []
-        pressurePath.pathElements = []
-        destroyCurveObjects()
+        tempCurvePoints = []
+        pressCurvePoints = []
         hourGridModel.clear()
+        precipitationLabelContainer.visible = false
         repaintCanvas()
-    }
-
-    Component.onDestruction: {
-        destroyCurveObjects()
     }
 
     function buildCurves() {
         dbgprint2("buildCurves")
-        var newPathElements = []
-        var newPressureElements = []
-
+        if (!canDraw) {
+            dirty = true
+            return
+        }
         if (meteogramModel.count === 0) {
             clearCanvas()
             return
         }
+        var newTempPts = []
+        var newPressPts = []
+        var step = Math.max(1, temperatureStep)
+
         for (var i = 0; i < meteogramModel.count; i++) {
             var dataObj = meteogramModel.get(i)
-
-            var rawTempY = temperatureYGridCount - (dataObj.temperature + temperatureIncrementDegrees)
-            var temperatureY = rawTempY * temperatureIncrementPixels
+            var temperatureY = ((temperatureTopValue - dataObj.temperature) / step) * temperatureIncrementPixels
             var rawPressY = pressureSizeY - (dataObj.pressureHpa + pressureOffsetY)
             var pressureY = rawPressY * pressureMultiplierY
             if (isNaN(temperatureY) || isNaN(pressureY)) continue
-            if (i === 0) {
-                temperaturePathWarm.startY = temperatureY
-                temperaturePathCold.startY = temperatureY
-                pressurePath.startY = pressureY
-            }
-            newPathElements.push(Qt.createQmlObject('import QtQuick; PathCurve { x: ' + (i * sampleWidth) + '; y: ' + temperatureY + ' }', graphArea, "dynamicTemperature" + i))
-            newPressureElements.push(Qt.createQmlObject('import QtQuick; PathCurve { x: ' + (i * sampleWidth) + '; y: ' + pressureY + ' }', graphArea, "dynamicPressure" + i))
+            var xPos = i * sampleWidth
+            newTempPts.push({ x: xPos, y: temperatureY })
+            newPressPts.push({ x: xPos, y: pressureY })
         }
-        var oldTemp = dynamicTempCurves
-        var oldPress = dynamicPressCurves
-        temperaturePathWarm.pathElements = newPathElements
-        temperaturePathCold.pathElements = newPathElements
-        pressurePath.pathElements = newPressureElements
-        dynamicTempCurves = newPathElements
-        dynamicPressCurves = newPressureElements
-        for (var k = 0; k < oldTemp.length; k++) {
-            if (oldTemp[k]) oldTemp[k].destroy()
-        }
-        for (var m = 0; m < oldPress.length; m++) {
-            if (oldPress[m]) oldPress[m].destroy()
-        }
+        tempCurvePoints = newTempPts
+        pressCurvePoints = newPressPts
         repaintCanvas()
     }
 
@@ -783,6 +740,9 @@ Item {
         for (i = 0; i < dataArraySize; i++) {
             var obj = meteogramModel.get(i)
             var value = obj.temperature
+            if (isNaN(value)) {
+                continue
+            }
             if (minValue === null) {
                 minValue = value
                 maxValue = value
@@ -796,9 +756,18 @@ Item {
             }
         }
 
-        var mid = (maxValue - minValue) / 2 + minValue
-        var halfSize = temperatureYGridCount / 2
+        if (minValue === null) {
+            clearCanvas()
+            return
+        }
 
-        temperatureIncrementDegrees = Math.round(- (mid - halfSize))
+        var range = maxValue - minValue
+        var step = Math.max(1, Math.ceil(range / Math.max(1, temperatureYGridCount - 3)))
+        var mid = (maxValue + minValue) / 2
+        var halfSpan = ((temperatureYGridCount - 1) / 2) * step
+
+        temperatureStep = step
+        temperatureTopValue = Math.ceil((mid + halfSpan) / step) * step
+        temperatureIncrementDegrees = temperatureYGridCount - temperatureTopValue
     }
 }

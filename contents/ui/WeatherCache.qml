@@ -21,38 +21,51 @@ Item {
     id: weatherCache
 
     property var cacheId
+    property var _db: null
+
+    function logMsg(msg) {
+        if (typeof dbgprint === 'function') {
+            dbgprint(msg)
+        }
+    }
 
     function openDb() {
-        return LocalStorage.openDatabaseSync("weather_transp_cache", "1.0", "Weather Widget Cache", 2000000)
+        if (_db !== null) {
+            return _db
+        }
+        var db = LocalStorage.openDatabaseSync("weather_transp_cache", "1.0", "Weather Widget Cache", 2000000)
+        db.transaction(function(tx) {
+            tx.executeSql('CREATE TABLE IF NOT EXISTS cache(id TEXT PRIMARY KEY, content TEXT)')
+        })
+        _db = db
+        return _db
     }
 
     function writeCache(cacheContent) {
-        dbgprint('writing cache')
+        logMsg('writing cache')
         try {
             var db = openDb()
             db.transaction(function(tx) {
-                tx.executeSql('CREATE TABLE IF NOT EXISTS cache(id TEXT PRIMARY KEY, content TEXT)')
                 tx.executeSql('INSERT OR REPLACE INTO cache(id, content) VALUES (?, ?)', [String(cacheId || 'default'), String(cacheContent || '{}')])
             })
         } catch (e) {
-            dbgprint('writeCache failed: ' + e)
+            logMsg('writeCache failed: ' + e)
         }
     }
 
     function readCache() {
-        dbgprint('reading cache')
+        logMsg('reading cache')
         var content = ''
         try {
             var db = openDb()
-            db.transaction(function(tx) {
-                tx.executeSql('CREATE TABLE IF NOT EXISTS cache(id TEXT PRIMARY KEY, content TEXT)')
+            db.readTransaction(function(tx) {
                 var rs = tx.executeSql('SELECT content FROM cache WHERE id = ?', [String(cacheId || 'default')])
                 if (rs.rows.length > 0) {
                     content = rs.rows.item(0).content || ''
                 }
             })
         } catch (e) {
-            dbgprint('readCache failed: ' + e)
+            logMsg('readCache failed: ' + e)
         }
         return content
     }

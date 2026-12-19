@@ -279,44 +279,63 @@ function updateListView(filter) {
     dbgprint("filteredCSVData.rowCount=" + filteredCSVData.rowCount)
 }
 function loadCSVDatabase(countryName) {
-    dbgprint("Entered loadCSVDatabase")
-    dbgprint("QML_XHR_ALLOW_FILE_READ = 1 : " + env_QML_XHR_ALLOW_FILE_READ)
+    if (typeof dbgprint === 'function') {
+        dbgprint("Entered loadCSVDatabase")
+        dbgprint("QML_XHR_ALLOW_FILE_READ = 1 : " + env_QML_XHR_ALLOW_FILE_READ)
+    }
     if (countryName.length === 0) {
         return
     }
-    myCSVData.clear()
-    var URL = ("http://weatherwidgetqt6.000webhostapp.com/" + getshortCode(countryName) + ".csv") // LIVE ONLY
-    if (env_QML_XHR_ALLOW_FILE_READ) {
-        URL =  Qt.resolvedUrl("./db/" + getshortCode(countryName) + ".csv")   // DEBUGGING ONLY
+    var code = getshortCode(countryName)
+    if (!code) {
+        return
     }
-    dbgprint("URL = " + URL)
-    var xhr = new XMLHttpRequest
-    xhr.open("GET", URL)
+    myCSVData.clear()
+    // Uses bundled local CSV databases under ./db/ (previous 000webhostapp.com host is defunct).
+    if (!env_QML_XHR_ALLOW_FILE_READ) {
+        if (typeof dbgprint === 'function') {
+            dbgprint("Local CSV database loading requires QML_XHR_ALLOW_FILE_READ=1")
+        }
+        return
+    }
+    var URL = Qt.resolvedUrl("./db/" + code + ".csv")
+    if (typeof dbgprint === 'function') {
+        dbgprint("URL = " + URL)
+    }
+    var xhr = new XMLHttpRequest()
     xhr.onreadystatechange = function() {
         if (xhr.readyState === XMLHttpRequest.DONE) {
+            if (xhr.status !== 200 && xhr.status !== 0) {
+                return
+            }
             var response = xhr.responseText
             var tmpDB = response.split(/\r?\n/)
             for (var i = 0; i < tmpDB.length - 1; i++) {
+                if (!tmpDB[i]) {
+                    continue
+                }
                 myCSVData.appendRow(parseCSVLine(tmpDB[i]))
             }
             updateListView(locationEdit.text)
         }
     }
+    xhr.open("GET", URL)
     xhr.send()
 }
 function parseCSVLine(csvLine) {
     function stripquotes(str) {
-        return str.replace(/['"]+/g, '')
+        return (str || '').replace(/['"]+/g, '')
     }
-// dbgprint(csvLine)
     var items = csvLine.split(/\t/)
+    var tzId = parseInt(items[5], 10)
+    var tzEntry = (TZData.TZData && tzId >= 0) ? TZData.TZData[tzId] : null
     return ({
                 Area: stripquotes((items[0])),
                 Location: stripquotes(items[1]),
                 Latitude: parseFloat(items[2]).toFixed(3),
                 Longitude: parseFloat(items[3]).toFixed(3),
-                Altitude: parseInt(items[4]),
-                timezoneId: parseInt(items[5]),
-                Timezone: TZData.TZData[items[5]].displayName
+                Altitude: parseInt(items[4], 10),
+                timezoneId: tzId,
+                Timezone: tzEntry ? tzEntry.displayName : ""
             })
 }

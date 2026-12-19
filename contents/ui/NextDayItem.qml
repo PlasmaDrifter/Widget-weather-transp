@@ -14,12 +14,10 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http: //www.gnu.org/licenses/>.
  */
-import QtQuick 2.15
+import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
-import QtQuick.Shapes 1.6
-import org.kde.plasma.components 3.0 as PlasmaComponents
-import Qt5Compat.GraphicalEffects
+import org.kde.plasma.components as PlasmaComponents
 import org.kde.kirigami as Kirigami
 
 Item {
@@ -41,22 +39,18 @@ Item {
         fontSizeMode: Text.Fit
     }
 
-    Item {
+    Rectangle {
         id: dayTitleLine
         width: parent.width
         height: 1
         anchors.top: parent.top
         anchors.topMargin: periodFontSize * 0.8
 
-        LinearGradient {
-            anchors.fill: parent
-            start: Qt.point(0, 0)
-            end: Qt.point(parent.width, 0)
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(lineColor.r, lineColor.g, lineColor.b, 0) }
-                GradientStop { position: 0.1; color: Qt.rgba(lineColor.r, lineColor.g, lineColor.b, 1) }
-                GradientStop { position: 1.0; color: Qt.rgba(lineColor.r, lineColor.g, lineColor.b, 0) }
-            }
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: Qt.rgba(lineColor.r, lineColor.g, lineColor.b, 0) }
+            GradientStop { position: 0.1; color: Qt.rgba(lineColor.r, lineColor.g, lineColor.b, 1) }
+            GradientStop { position: 1.0; color: Qt.rgba(lineColor.r, lineColor.g, lineColor.b, 0) }
         }
     }
 
@@ -79,8 +73,8 @@ Item {
         width: parent.width
 
         NextDayPeriodItem {
-            width: parent.width
-            height: periodHeight
+            Layout.fillWidth: true
+            Layout.preferredHeight: periodHeight
             temperature: temperature0
             iconName: (iconName0 != undefined) ? iconName0 : ""
             hidden: hidden0
@@ -89,8 +83,8 @@ Item {
         }
 
         NextDayPeriodItem {
-            width: parent.width
-            height: periodHeight
+            Layout.fillWidth: true
+            Layout.preferredHeight: periodHeight
             temperature: temperature1
             iconName: (iconName1 != undefined) ? iconName1 : ""
             hidden: hidden1
@@ -99,8 +93,8 @@ Item {
         }
 
         NextDayPeriodItem {
-            width: parent.width
-            height: periodHeight
+            Layout.fillWidth: true
+            Layout.preferredHeight: periodHeight
             temperature: temperature2
             iconName: (iconName2 != undefined) ? iconName2 : ""
             hidden: hidden2
@@ -109,8 +103,8 @@ Item {
         }
 
         NextDayPeriodItem {
-            width: parent.width
-            height: periodHeight
+            Layout.fillWidth: true
+            Layout.preferredHeight: periodHeight
             temperature: temperature3
             iconName: (iconName3 != undefined) ? iconName3 : ""
             hidden: hidden3

@@ -116,6 +116,11 @@ Item {
             spacing: nextDayItemSpacing
             interactive: false
 
+            KSvg.Svg {
+                id: sharedLineSvg
+                imagePath: 'widgets/line'
+            }
+
             delegate: Item {
 
                 width: nextDaysView.width - 50
@@ -126,12 +131,9 @@ Item {
                 KSvg.SvgItem {
                     anchors.top: dayTitleText.top
                     width: parent.width
-                    height: lineSvg.elementSize(svgLineName).height
+                    height: sharedLineSvg.elementSize(svgLineName).height
                     elementId: svgLineName
-                    svg: KSvg.Svg {
-                        id: lineSvg
-                        imagePath: 'widgets/line'
-                    }
+                    svg: sharedLineSvg
                 }
 
                 PlasmaComponents.Label {
@@ -193,7 +195,7 @@ Item {
                         temperature: temperature2
                         iconName: iconName2
                         hidden: hidden2
-                        partOfDay: partOfDay3
+                        partOfDay: partOfDay2
                         pixelFontSize: defaultFontPixelSize * 1.5
                     }
 

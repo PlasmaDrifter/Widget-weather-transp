@@ -18,7 +18,6 @@ import QtQuick 2.15
 import org.kde.plasma.components 3.0 as PlasmaComponents
 import org.kde.plasma.core as PlasmaCore
 import org.kde.kirigami as Kirigami
-import org.kde.plasma.plasma5support as Plasma5Support
 import QtQuick.Layouts
 
 Item {
@@ -60,31 +59,6 @@ Item {
     Layout.preferredWidth: imageWidth
     Layout.preferredHeight: headingHeight + imageHeight + footerHeight + nextDaysHeight + 14 + 69 //36
 
-    onFullRepresentationAliasChanged: {
-
-        // for(const [key,value] of Object.entries(currentPlace)) { console.log(`  ${key}: ${value}`) }
-        var t = main.fullRepresentationAlias
-
-        switch (main.timezoneType) {
-            case 0:
-                t += " (" + getLocalTimeZone()+ ")"
-                break
-            case 1:
-                t += " (" + i18n("UTC") + ")"
-                break
-            case 2:
-                if (main.currentPlace.timezoneShortName === "") {
-                    main.currentPlace.timezoneShortName = "unknown"
-                }
-                t += " (" +  main.currentPlace.timezoneShortName + ")"
-                break
-            default:
-                t += " (" + "TBA" + ")"
-                break
-        }
-        currentLocationText.text = t
-    }
-
     PlasmaComponents.Label {
         id: currentLocationText
 
@@ -92,7 +66,19 @@ Item {
         anchors.top: parent.top
         verticalAlignment: Text.AlignTop
 
-        text: ""
+        text: {
+            var t = main.fullRepresentationAlias
+            switch (main.timezoneType) {
+                case 0:
+                    return t + " (" + main.getLocalTimeZone() + ")"
+                case 1:
+                    return t + " (" + i18n("UTC") + ")"
+                case 2:
+                    return t + " (" + (main.currentPlace.timezoneShortName !== "" ? main.currentPlace.timezoneShortName : "unknown") + ")"
+                default:
+                    return t + " (TBA)"
+            }
+        }
         Component.onCompleted: {
             dbgprint2("FullRepresentation")
             dbgprint((main.currentPlace.alias))

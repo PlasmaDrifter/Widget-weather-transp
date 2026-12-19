@@ -15,9 +15,6 @@
  * along with this program.  If not, see <http: //www.gnu.org/licenses/>.
  */
 import QtQuick
-import QtQml.XmlListModel
-import org.kde.plasma.plasma5support as Plasma5Support
-import "../../code/model-utils.js" as ModelUtils
 import "../../code/data-loader.js" as DataLoader
 import "../../code/unit-utils.js" as UnitUtils
 
@@ -25,489 +22,434 @@ Item {
     id: owm
 
     property string providerId: 'owm'
-    property string urlPrefix: 'http://api.openweathermap.org/data/2.5'
-    property string appIdAndModeSuffix: '&units=metric&mode=xml&appid=5819a34c58f8f07bc282820ca08948f1'
-    property int xmlModelCurrentStatus: xmlModelCurrent.status
-    property int xmlModelLongTermStatus: xmlModelLongTerm.status
-    property int xmlModelHourByHourStatus: xmlModelHourByHour.status
-    property bool xmlModelComplete: (xmlModelCurrent.status === XmlListModel.Ready) && (xmlModelHourByHour.status === XmlListModel.Ready) && (xmlModelLongTerm.status  === XmlListModel.Ready)
-    property var currentFailureCallback: null
-    property bool failedForCurrentLoad: false
+    property string urlPrefix: 'https://api.openweathermap.org/data/2.5'
+    property string appIdAndModeSuffix: '&units=metric&appid=5819a34c58f8f07bc282820ca08948f1'
+    property var activeXhrs: []
+    property var activeLoadState: null
 
-    onXmlModelCompleteChanged: {
-        if (xmlModelComplete == false) {
-            return
+    function abortRequests() {
+        if (activeLoadState) {
+            activeLoadState.aborted = true
         }
-        getTimeZoneName()
-        updatecurrentWeather()
-        updateNextDaysModel()
-        buildMetogramData()
-        loadCompleted()
-    }
-
-    function reportXmlError(err) {
-        dbgprint(err)
-        if (!failedForCurrentLoad && currentFailureCallback) {
-            failedForCurrentLoad = true
-            currentFailureCallback()
+        var xhrs = activeXhrs || []
+        activeXhrs = []
+        for (var i = 0; i < xhrs.length; i++) {
+            try {
+                if (xhrs[i] && typeof xhrs[i].abort === 'function') {
+                    xhrs[i].abort()
+                }
+            } catch (e) {
+            }
         }
     }
 
-    function parseISOString(s) {
-        var b = s.split(/\D+/)
-        return new Date(Date.UTC(b[0], --b[1], b[2], b[3], b[4], b[5], b[6]))
+    function getDisplayOffsetSec() {
+        switch (main.timezoneType) {
+        case 0:
+            return main.getLocalOffsetSec()
+        case 1:
+            return 0
+        case 2:
+            return parseInt(currentPlace.timezoneOffset, 10) || 0
+        default:
+            return main.getLocalOffsetSec()
+        }
+    }
+
+    function formatUtcOffsetName(offsetSec) {
+        if (offsetSec === main.getLocalOffsetSec()) {
+            return main.getLocalTimeZone()
+        }
+        var sign = offsetSec >= 0 ? "+" : "-"
+        var absSec = Math.abs(offsetSec)
+        var hrs = Math.floor(absSec / 3600)
+        var mins = Math.floor((absSec % 3600) / 60)
+        if (mins === 0) {
+            return "UTC" + sign + hrs
+        }
+        return "UTC" + sign + hrs + ":" + (mins < 10 ? "0" + mins : mins)
+    }
+
+    function formatClockTime(dateObj) {
+        if (!(dateObj instanceof Date) || isNaN(dateObj.getTime())) {
+            return "00:00"
+        }
+        var h = dateObj.getHours()
+        var m = dateObj.getMinutes()
+        var mm = m < 10 ? ("0" + m) : String(m)
+        if (main.twelveHourClockEnabled) {
+            var ampm = h >= 12 ? "PM" : "AM"
+            var h12 = h % 12
+            if (h12 === 0) {
+                h12 = 12
+            }
+            return h12 + ":" + mm + " " + ampm
+        }
+        var hh = h < 10 ? ("0" + h) : String(h)
+        return hh + ":" + mm
+    }
+
+    function computeIsDaytime(utcMs, sunriseMs, sunsetMs) {
+        if (!sunriseMs || !sunsetMs || isNaN(sunriseMs) || isNaN(sunsetMs)) {
+            return true
+        }
+        var dayMs = 86400000
+        var sr = sunriseMs
+        var ss = sunsetMs
+        if (ss <= sr) {
+            ss += dayMs
+        }
+        var dayMidMs = (sr + ss) / 2
+        var dayShift = dayMs * Math.round((utcMs - dayMidMs) / dayMs)
+        return (utcMs >= sr + dayShift) && (utcMs < ss + dayShift)
+    }
+
+    function toFiniteNumber(val, fallback) {
+        var n = Number(val)
+        return (val !== undefined && val !== null && !isNaN(n) && isFinite(n)) ? n : fallback
+    }
+
+    function extractPrecipMm(item) {
+        var total = 0
+        if (item && item.rain) {
+            if (typeof item.rain["3h"] === "number" && !isNaN(item.rain["3h"])) {
+                total += item.rain["3h"]
+            } else if (typeof item.rain["1h"] === "number" && !isNaN(item.rain["1h"])) {
+                total += item.rain["1h"]
+            }
+        }
+        if (item && item.snow) {
+            if (typeof item.snow["3h"] === "number" && !isNaN(item.snow["3h"])) {
+                total += item.snow["3h"]
+            } else if (typeof item.snow["1h"] === "number" && !isNaN(item.snow["1h"])) {
+                total += item.snow["1h"]
+            }
+        }
+        return total
     }
 
     function loadDataFromInternet(successCallback, failureCallback, locationObject) {
         dbgprint2("OWM loadDataFromInternet")
-        owm.currentFailureCallback = failureCallback
-        owm.failedForCurrentLoad = false
-        var loadedData = {
+        abortRequests()
+
+        var state = {
             current: null,
-            hourByHour: null,
-            longTerm: null
+            daily: null,
+            forecast: null,
+            failed: false,
+            done: false,
+            aborted: false
         }
-        let url1 = ""
-        let url2 = ""
-        let url3 = ""
+        activeLoadState = state
 
         var placeIdentifier = locationObject.placeIdentifier
-        var versionParam = '&v=' + new Date().getTime()
-        if (! useOnlineWeatherData) {
-            url1 = Qt.resolvedUrl('../../code/weather/current.' + placeIdentifier + '.xml')
-            url2 = Qt.resolvedUrl('../../code/weather/daily.' + placeIdentifier + '.xml')
-            url3 = Qt.resolvedUrl('../../code/weather/forecast.' + placeIdentifier + '.xml')
-        } else {
+        var versionParam = '&v=' + Date.now()
+        var url1 = ""
+        var url2 = ""
+        var url3 = ""
 
+        if (!useOnlineWeatherData) {
+            url1 = Qt.resolvedUrl('../../code/weather/current.' + placeIdentifier + '.json')
+            url2 = Qt.resolvedUrl('../../code/weather/daily.' + placeIdentifier + '.json')
+            url3 = Qt.resolvedUrl('../../code/weather/forecast.' + placeIdentifier + '.json')
+        } else {
             url1 = urlPrefix + '/weather?id=' + placeIdentifier + appIdAndModeSuffix + versionParam
             url2 = urlPrefix + '/forecast/daily?id=' + placeIdentifier + '&cnt=9' + appIdAndModeSuffix + versionParam
             url3 = urlPrefix + '/forecast?id=' + placeIdentifier + appIdAndModeSuffix + versionParam
         }
-        dbgprint("xmlModelCurrent = " + url1)
-        dbgprint("xmlModelLongTerm = " + url2)
-        dbgprint("xmlModelHourByHour = " + url3)
-        xmlModelCurrent.source = url1
-        xmlModelLongTerm.source = url2
-        xmlModelHourByHour.source = url3
-    }
 
-    function updatecurrentWeather() {
-        dbgprint2('updatecurrentWeather (OWM)')
-
-        var now = new Date()
-        dbgprint('now: ' + now)
-
-        var tooOldCurrentDataLimit = new Date(now.getTime() - (2 * 60 * 60 * 1000))
-        var nearFutureWeather = currentWeatherModel.nearFutureWeather
-        let obj=xmlModelCurrent.get(0)
-        let obj2=xmlModelHourByHour.get(1)
-        currentWeatherModel.temperature = obj.temperature
-        currentWeatherModel.iconName = obj.iconName
-        currentWeatherModel.nearFutureWeather.iconName = obj2.iconName
-        currentWeatherModel.nearFutureWeather.temperature = obj2.temperature
-        currentWeatherModel.humidity = obj.humidity
-        currentWeatherModel.pressureHpa = obj.pressureHpa
-        currentWeatherModel.windSpeedMps = obj.windSpeedMps
-        currentWeatherModel.windDirection = parseFloat(obj.windDirection)
-        currentWeatherModel.cloudiness = obj.cloudiness
-        currentWeatherModel.updated = obj.updated
-        let sunRise = Date.parse(obj.rise)
-        let sunSet = Date.parse(obj.set)
-        let updated = Date.parse(obj.updated)
-        let tzms = parseInt(obj.timezoneOffset) * 1000
-        currentPlace.timezoneOffset = parseInt(obj.timezoneOffset)
-        currentWeatherModel.sunRise = new Date (sunRise)
-        currentWeatherModel.sunSet= new Date (sunSet)
-        currentWeatherModel.sunRiseTime = new Date (sunRise + tzms).toTimeString()
-        currentWeatherModel.sunSetTime = new Date (sunSet + tzms).toTimeString()
-        dbgprint("Updated=" + updated/1000 + "\t" + sunRise/1000 + "\t" + sunSet/1000)
-        dbgprint("Updated=" + updated/1000 + "\t" + (updated > sunRise) + "\t" + (updated < sunSet))
-        currentWeatherModel.isDay = ((updated > sunRise) && (updated < sunSet)) ? 0 : 1
-        dbgprint(
-            "Updated=" + new Date(updated).toTimeString() +
-            "\t Sunrise=" + currentWeatherModel.sunRiseTime +
-            "\tSunset=" + currentWeatherModel.sunSetTime + "\t" +
-            ((currentWeatherModel.isDay === 0) ? "isDay\n" : "isNight\n"))
-
-        dbgprint2('EXIT updatecurrentWeather')
-    }
-
-    function updateNextDaysModel() {
-        function blankObject() {
-            const myblankObject={}
-            for (let f = 0; f < 4; f++) {
-                myblankObject["temperature" + f] = -999
-                myblankObject["iconName" + f] = ''
-                myblankObject['hidden' + f] = true
-                myblankObject['partOfDay' + f] = 0
-
+        function handleFailure(reason) {
+            if (state.aborted || state.failed || state.done) {
+                return
             }
-            return myblankObject
+            state.failed = true
+            dbgprint("OWM fetch failed: " + reason)
+            abortRequests()
+            if (typeof failureCallback === 'function') {
+                failureCallback()
+            }
         }
 
-        dbgprint2("updateNextDaysModel")
+        function tryFinalize() {
+            if (state.aborted || state.failed || state.done) {
+                return
+            }
+            if (!state.current || !state.daily || !state.forecast) {
+                return
+            }
+            if (!state.current.main || !Array.isArray(state.forecast.list) || state.forecast.list.length === 0) {
+                handleFailure("Incomplete OWM response payload")
+                return
+            }
+            state.done = true
+            activeXhrs = []
+
+            updateCurrentWeather(state.current, state.forecast)
+            getTimeZoneName()
+            updateNextDaysModel(state.current, state.daily, state.forecast)
+            buildMeteogramData(state.current, state.forecast)
+            main.loadingDataComplete = true
+            if (typeof successCallback === 'function') {
+                successCallback()
+            }
+        }
+
+        function makeSuccessHandler(slotName) {
+            return function(jsonString) {
+                if (state.aborted || state.failed || state.done) {
+                    return
+                }
+                var parsed = null
+                try {
+                    parsed = JSON.parse(jsonString)
+                } catch (e) {
+                    handleFailure("JSON parse error for " + slotName + ": " + e)
+                    return
+                }
+                if (!parsed || (parsed.cod !== undefined && Number(parsed.cod) !== 200)) {
+                    handleFailure("API error for " + slotName)
+                    return
+                }
+                state[slotName] = parsed
+                tryFinalize()
+            }
+        }
+
+        var timeoutMs = (main.loadingData && main.loadingData.loadingDataTimeoutMs) ? main.loadingData.loadingDataTimeoutMs : 15000
+        var xhr1 = DataLoader.fetchJsonFromInternet(url1, makeSuccessHandler('current'), function() { handleFailure('current') }, timeoutMs)
+        var xhr2 = DataLoader.fetchJsonFromInternet(url2, makeSuccessHandler('daily'), function() { handleFailure('daily') }, timeoutMs)
+        var xhr3 = DataLoader.fetchJsonFromInternet(url3, makeSuccessHandler('forecast'), function() { handleFailure('forecast') }, timeoutMs)
+
+        activeXhrs = [xhr1, xhr2, xhr3]
+        return activeXhrs
+    }
+
+    function updateCurrentWeather(current, forecast) {
+        dbgprint2('updateCurrentWeather (OWM)')
+        var weatherArr = Array.isArray(current.weather) ? current.weather : []
+        var firstWeather = weatherArr.length > 0 ? weatherArr[0] : {}
+        var wind = current.wind || {}
+        var clouds = current.clouds || {}
+        var sys = current.sys || {}
+
+        var tzOffsetSec = Math.round(toFiniteNumber(current.timezone, 0))
+        currentPlace.timezoneOffset = tzOffsetSec
+
+        var updatedSec = toFiniteNumber(current.dt, Math.floor(Date.now() / 1000))
+        var sunRiseSec = toFiniteNumber(sys.sunrise, 0)
+        var sunSetSec = toFiniteNumber(sys.sunset, 0)
+
+        var updatedDate = new Date(updatedSec * 1000)
+        var sunRiseDate = sunRiseSec > 0 ? new Date(sunRiseSec * 1000) : new Date("2000-01-01T00:00:00Z")
+        var sunSetDate = sunSetSec > 0 ? new Date(sunSetSec * 1000) : new Date("2000-01-01T00:00:00Z")
+
+        var displayOffset = getDisplayOffsetSec()
+        currentWeatherModel.temperature = toFiniteNumber(current.main.temp, -9999)
+        currentWeatherModel.iconName = firstWeather.id !== undefined ? String(firstWeather.id) : ""
+        currentWeatherModel.humidity = Math.round(toFiniteNumber(current.main.humidity, 0))
+        currentWeatherModel.pressureHpa = toFiniteNumber(current.main.pressure, 0)
+        currentWeatherModel.windSpeedMps = toFiniteNumber(wind.speed, 0)
+        currentWeatherModel.windDirection = toFiniteNumber(wind.deg, 0)
+        currentWeatherModel.cloudiness = Math.round(toFiniteNumber(clouds.all, 0))
+        currentWeatherModel.updated = updatedDate
+        currentWeatherModel.sunRise = sunRiseDate
+        currentWeatherModel.sunSet = sunSetDate
+        currentWeatherModel.sunRiseTime = formatClockTime(UnitUtils.convertDate(sunRiseDate, main.timezoneType, displayOffset))
+        currentWeatherModel.sunSetTime = formatClockTime(UnitUtils.convertDate(sunSetDate, main.timezoneType, displayOffset))
+        currentWeatherModel.isDay = computeIsDaytime(updatedDate.getTime(), sunRiseDate.getTime(), sunSetDate.getTime()) ? 0 : 1
+
+        var list = Array.isArray(forecast.list) ? forecast.list : []
+        var nfItem = list.length > 1 ? list[1] : (list.length > 0 ? list[0] : null)
+        if (nfItem && nfItem.main) {
+            var nfWeatherArr = Array.isArray(nfItem.weather) ? nfItem.weather : []
+            var nfWeather = nfWeatherArr.length > 0 ? nfWeatherArr[0] : {}
+            currentWeatherModel.nearFutureWeather = {
+                iconName: nfWeather.id !== undefined ? String(nfWeather.id) : null,
+                temperature: toFiniteNumber(nfItem.main.temp, null)
+            }
+        }
+    }
+
+    function dayKeyFromDate(d) {
+        var y = d.getFullYear()
+        var m = d.getMonth() + 1
+        var day = d.getDate()
+        return y + "-" + (m < 10 ? "0" + m : m) + "-" + (day < 10 ? "0" + day : day)
+    }
+
+    function updateNextDaysModel(current, daily, forecast) {
+        function blankObject(title) {
+            var o = { dayTitle: title || "" }
+            for (var f = 0; f < 4; f++) {
+                o["temperature" + f] = -999
+                o["iconName" + f] = ""
+                o["hidden" + f] = true
+                o["partOfDay" + f] = (f === 1 || f === 2) ? 0 : 1
+            }
+            return o
+        }
+
+        dbgprint2("updateNextDaysModel (OWM)")
         nextDaysModel.clear()
 
-        var offset = 0
-        switch (timezoneType) {
-            case (0):
-                offset = dataSource.data["Local"]["Offset"]
-                break;
-            case (1):
-                offset = 0
-                break;
-            case (2):
-                offset = currentPlace.timezoneOffset
-                break;
-        }
-        let updatedDateTime = xmlModelCurrent.get(0).updated
-        let timezoneOffset = xmlModelCurrent.get(0).timezoneOffset
+        var offsetSec = getDisplayOffsetSec()
+        var currentSec = toFiniteNumber(current.dt, Math.floor(Date.now() / 1000))
+        var hideBeforeMs = (currentSec - 3 * 3600) * 1000
+        var slotHours = [3, 9, 15, 21]
+        var localOffsetFromUtcMs = new Date().getTimezoneOffset() * 60000
 
-        let updatedDateTimeStamp = Date.parse(updatedDateTime)
-        // let updatedDateTimeStampLocal = convertToLocalTime(Date.parse(updatedDateTime),timezoneOffset * 1000)
-        let updatedDateTimeStampLocal = new Date(convertToLocalTime(updatedDateTime + "Z", offset))
-        let hr = new Date(updatedDateTimeStampLocal).getHours()
-        let y = parseInt((hr + 3) / 6)
-dbgprint("main.timezoneType= " + timezoneType + "\t= " + offset)
-        let dataTime = new Date(updatedDateTimeStamp)
-        dbgprint("XML Updated At:\t"+ updatedDateTime + "\t" + new Date(updatedDateTimeStamp) + "\t" + new Date(updatedDateTimeStampLocal))
-        // dbgprint("XML Updated At:\t"+ t1 + "Z" + militaryGMTOffsetFromNumeric(tz1))
-        // let t2 = Date.parse(t1 + "Z" + militaryGMTOffsetFromNumeric(tz1))
-        // let t3 = new Date(t2)
-        // dbgprint("XML Updated At:\t" + t3 + " (local)")
-        // let timeArray = t1.split(/[T:-]/)
-        // let hr = parseInt(timeArray[3])
-        // let x = 0
-        // let y = parseInt((hr + 3) / 6)
+        var dailyList = (daily && Array.isArray(daily.list)) ? daily.list : []
+        var dayBuckets = []
+        var bucketMap = {}
 
-        dbgprint2("HR = " + hr + "\tY = " + y)
+        for (var i = 0; i < dailyList.length; i++) {
+            var dItem = dailyList[i]
+            if (!dItem || !dItem.temp || dItem.dt === undefined) {
+                continue
+            }
+            var dUtcDate = new Date(dItem.dt * 1000)
+            var dDisplay = UnitUtils.convertDate(dUtcDate, main.timezoneType, offsetSec)
+            var key = dayKeyFromDate(dDisplay)
+            if (bucketMap[key] !== undefined) {
+                continue
+            }
+            var bucket = blankObject(composeNextDayTitle(dDisplay))
+            var dWeatherArr = Array.isArray(dItem.weather) ? dItem.weather : []
+            var dIcon = (dWeatherArr.length > 0 && dWeatherArr[0].id !== undefined) ? String(dWeatherArr[0].id) : ""
+            var srMs = dItem.sunrise ? dItem.sunrise * 1000 : 0
+            var ssMs = dItem.sunset ? dItem.sunset * 1000 : 0
+            var temps = [
+                toFiniteNumber(dItem.temp.morn, -999),
+                toFiniteNumber(dItem.temp.day, -999),
+                toFiniteNumber(dItem.temp.eve, -999),
+                toFiniteNumber(dItem.temp.night, -999)
+            ]
 
-
-
-        let ptr = 0
-        let x = 0
-        dbgprint("*********************************************************************")
-        dbgprint("Parsing Data starting at Row " + ptr + " of xmlModelLongTerm")
-
-        let t = 0
-        switch (timezoneType) {
-            case (0):
-                t =  (dataSource.data["Local"]["Offset"] * 1000) - (timezoneOffset * 1000)
-                break;
-            case (1):
-                t = 0
-                break;
-            case (2):
-                t = (timezoneOffset * 1000)
-                break;
-        }
-        let timeArray=["T03:00:00Z","T09:00:00Z","T15:00:00Z","T21:00:00Z"]
-        dbgprint2(t / 3600000)
-        let nextDaysData = blankObject()
-        while (ptr < xmlModelLongTerm.count) {
-            let obj = xmlModelLongTerm.get(ptr)
-
-            for (var i = 0; i < 4; i++) {
-                let str=timeArray[i]
-                let localtime = convertToLocalTime(obj.date + str,  t)
-                let hr = new Date(localtime).getUTCHours()
-                let y = parseInt((hr) / 6)
-                dbgprint(new Date(localtime) + "\t" + new Date(localtime).toUTCString() + "\tt=" + t + "\thr=" + hr + "\ty=" + y)
-                dbgprint("***" + new Date(updatedDateTimeStamp) + "\t" + localtime)
-                if (localtime >= new Date(updatedDateTimeStamp)) {
-                    if (y === 0) {
-                        nextDaysData['temperature0'] = parseInt(obj.temperatureMorning)
-                        nextDaysData['iconName0'] = obj.iconName
-                        dbgprint("Added data for Row " + (x + 1) + " Column " + (y + 1))
-                        nextDaysData['hidden0'] = false
-                    }
-                    if (y === 1) {
-                        nextDaysData['temperature1'] = parseInt(obj.temperatureDay)
-                        nextDaysData['iconName1'] = obj.iconName
-                        dbgprint("Added data for Row " + (x + 1) + " Column " + (y + 1))
-                        nextDaysData['hidden1'] = false
-                    }
-                    if (y === 2) {
-                        nextDaysData['temperature2'] = parseInt(obj.temperatureEvening)
-                        nextDaysData['iconName2'] = obj.iconName
-                        dbgprint("Added data for Row " + (x + 1) + " Column " + (y + 1))
-                        nextDaysData['hidden2'] = false
-                    }
-                    if (y === 3) {
-                        // dbgprint2(obj.date)
-                    nextDaysData['dayTitle'] =  composeNextDayTitle(dataTime)
-                                dataTime.setDate(dataTime.getDate() + 1)
-
-                        nextDaysData['temperature3'] = parseInt(obj.temperatureNight)
-                        nextDaysData['iconName3'] = obj.iconName
-                        dbgprint("Added data for Row " + (x + 1) + " Column " + (y + 1))
-                        nextDaysData['hidden3'] = false
-                        nextDaysModel.append(nextDaysData)
-                        // for(const [key,value] of Object.entries(nextDaysData)) { console.log(`  ${key}: ${value}`) }
-                        nextDaysData = blankObject()
-                        x++
+            for (var s = 0; s < 4; s++) {
+                // Convert target wall-clock slot (03/09/15/21 in display TZ) back to true UTC ms.
+                var wallSlot = new Date(dDisplay.getFullYear(), dDisplay.getMonth(), dDisplay.getDate(), slotHours[s], 0, 0, 0)
+                var slotUtcMs = (main.timezoneType === 0)
+                    ? wallSlot.getTime()
+                    : (main.timezoneType === 1)
+                        ? (wallSlot.getTime() - localOffsetFromUtcMs)
+                        : (wallSlot.getTime() - localOffsetFromUtcMs - (offsetSec * 1000))
+                if (slotUtcMs >= hideBeforeMs && temps[s] !== -999) {
+                    bucket["temperature" + s] = Math.round(temps[s])
+                    bucket["iconName" + s] = dIcon
+                    bucket["hidden" + s] = false
+                    if (srMs > 0 && ssMs > 0) {
+                        bucket["partOfDay" + s] = computeIsDaytime(slotUtcMs, srMs, ssMs) ? 0 : 1
                     }
                 }
             }
+            bucketMap[key] = bucket
+            dayBuckets.push(bucket)
+        }
 
-/*
+        // Overlay 3-hour forecast slots where available for higher accuracy.
+        var forecastList = (forecast && Array.isArray(forecast.list)) ? forecast.list : []
+        var bestDist = {}
+        var fallbackSrMs = currentWeatherModel.sunRise ? currentWeatherModel.sunRise.getTime() : 0
+        var fallbackSsMs = currentWeatherModel.sunSet ? currentWeatherModel.sunSet.getTime() : 0
 
-
-            let fred =  ((dataSource.data["Local"]["Offset"] * 1000) - (timezoneOffset * 1000)) / 3600000
-
-
-
-            let t = Date.parse(obj.date + "T03:00:00Z")
-
-            switch (timezoneType) {
-                case (0):
-                    t = new Date(t - (timezoneOffset * 1000))
-                    break;
-                case (1):
-                    t = new Date(t)
-                    break;
-                case (2):
-                    t = new Date(t + (dataSource.data["Local"]["Offset"] * 1000))
-                    break;
+        for (var j = 0; j < forecastList.length; j++) {
+            var fItem = forecastList[j]
+            if (!fItem || !fItem.main || fItem.dt === undefined) {
+                continue
             }
-            dbgprint(new Date(t).toUTCString())
-            // dbgprint(new Date(t))
-            // dbgprint(obj.date + "\t0 = " + "\tt=" + new Date(t - (timezoneOffset * 1000)).toUTCString())
-            // dbgprint(obj.date + "\t1 = " + "\tt=" + new Date(t).toUTCString())
-            // dbgprint(obj.date + "\t2 = " + "\tt=" + new Date(t + (offset * 1000)).toUTCString())
-
-
-*/
-
-
-            // + "\t" + UnitUtils.convertDate(t, main.timezoneType, -currentPlace.timezoneOffset))
-// dbgprint(obj.date + "T03:00:00" + "\t" + convertToLocalTime(obj.date + "T03:00:00Z", 0))
-// + "\t" + convertToLocalTime(obj.date + "T03:00:00Z", offset * 1000))
-/*
-            let y1 = convertToLocalTime(obj.date + "T03:00:00Z", offset * 1000)
-            let y2 = convertToLocalTime(obj.date + "T09:00:00Z", offset * 1000)
-            let y3 = convertToLocalTime(obj.date + "T15:00:00Z", offset * 1000)
-            let y4 = convertToLocalTime(obj.date + "T21:00:00Z", offset * 1000)
-            dbgprint2(y1.getHours())
-            dbgprint2(y2.getHours())
-            dbgprint2(y3.getHours())
-            dbgprint2(y4.getHours())
-*/
-/*
-
-            nextDaysData['temperature3'] = parseInt(obj.temperatureNight)
-            nextDaysData['iconName3'] = obj.iconName
-            dbgprint("Added data for Row " + (x + 1) + " Column 4")
-            nextDaysData['hidden3'] = false
-            nextDaysData['dayTitle'] =  composeNextDayTitle(dataTime)
-            dataTime.setDate(dataTime.getDate() + 1)
-            dbgprint("*** PUSHED ROW " + x + "\t" + nextDaysData['dayTitle'])
-
-            nextDaysModel.append(nextDaysData)
-            // for(const [key,value] of Object.entries(nextDaysData)) { console.log(`  ${key}: ${value}`) }
-
-            x++
-            y = 0
-            nextDaysData = blankObject()
-            */
-            ptr++
-        }
-
-        /* Overwrite nextDaysModel with more accurate data from Daily XML Model where available */
-        x = 0
-        y = 0
-        ptr = 0
-        nextDaysData=blankObject()
-        var offset = 0
-        switch (timezoneType) {
-            case (0):
-                offset = dataSource.data["Local"]["Offset"]
-                break;
-            case (1):
-                offset = 0
-                break;
-            case (2):
-                offset = currentPlace.timezoneOffset
-                break;
-        }
-
-dbgprint2("***************************************************")
-        while (ptr < xmlModelHourByHour.count) {
-            let obj = xmlModelHourByHour.get(ptr)
-            dbgprint(obj.from)
-            let t = convertToLocalTime(obj.from, offset * 1000)
-            let h = 3 + (parseInt(t.getHours() / 6) * 6)
-            y = parseInt(h / 6)
-            dbgprint("GetHours=" + t.getHours() + "\th=" + h + "\ty=" +y)
-             nextDaysData['dayTitle'] = nextDaysModel.get(x).dayTitle
-            nextDaysData['temperature' + y] = parseInt(obj.temperature)
-            nextDaysData['hidden' + y] = false
-            nextDaysData['iconName' + y] = obj.iconName
-            if (y === 3) {
-                dbgprint("*** Replaced ROW " + x + "\t" + nextDaysData['dayTitle'])
-                nextDaysModel.remove(x,1)
-                nextDaysModel.insert(x,nextDaysData)
-                nextDaysData=blankObject()
-                x++
-                y = 0
+            var fUtcMs = fItem.dt * 1000
+            var fDisplay = UnitUtils.convertDate(new Date(fUtcMs), main.timezoneType, offsetSec)
+            var fKey = dayKeyFromDate(fDisplay)
+            var targetBucket = bucketMap[fKey]
+            if (!targetBucket) {
+                continue
             }
-            ptr = ptr + 2
+            var hour = fDisplay.getHours()
+            var slotIdx = Math.floor(hour / 6)
+            if (slotIdx < 0 || slotIdx > 3) {
+                continue
+            }
+            var dist = Math.abs(hour - slotHours[slotIdx])
+            var distKey = fKey + "_" + slotIdx
+            if (bestDist[distKey] !== undefined && dist >= bestDist[distKey]) {
+                continue
+            }
+            bestDist[distKey] = dist
+
+            var fWeatherArr = Array.isArray(fItem.weather) ? fItem.weather : []
+            var fIcon = (fWeatherArr.length > 0 && fWeatherArr[0].id !== undefined) ? String(fWeatherArr[0].id) : ""
+            var isDaytime = (fItem.sys && (fItem.sys.pod === "d" || fItem.sys.pod === "n"))
+                ? (fItem.sys.pod === "d")
+                : computeIsDaytime(fUtcMs, fallbackSrMs, fallbackSsMs)
+
+            targetBucket["temperature" + slotIdx] = Math.round(toFiniteNumber(fItem.main.temp, -999))
+            targetBucket["iconName" + slotIdx] = fIcon
+            targetBucket["hidden" + slotIdx] = false
+            targetBucket["partOfDay" + slotIdx] = isDaytime ? 0 : 1
         }
-        dbgprint("nextDaysModel Count:" + nextDaysModel.count)
-        dbgprint2("EXIT updateNextDaysModel")
+
+        for (var k = 0; k < dayBuckets.length; k++) {
+            var row = dayBuckets[k]
+            if (!row.hidden0 || !row.hidden1 || !row.hidden2 || !row.hidden3) {
+                nextDaysModel.append(row)
+            }
+        }
+        dbgprint("nextDaysModel Count: " + nextDaysModel.count)
     }
 
-    function buildMetogramData() {
-        dbgprint2("buildMetogramData (OWM)" + currentPlace.identifier)
-
-        var offset = 0
-        switch (timezoneType) {
-            case (0):
-                offset = dataSource.data["Local"]["Offset"]
-                break;
-            case (1):
-                offset = 0
-                break;
-            case (2):
-                offset = currentPlace.timezoneOffset
-                break;
-        }
-
-        dbgprint2("DEBUG:" + timezoneType + "    " + offset)
+    function buildMeteogramData(current, forecast) {
+        dbgprint2("buildMeteogramData (OWM) " + currentPlace.identifier)
         meteogramModel.clear()
 
-        var now = new Date(convertToLocalTime(xmlModelHourByHour.get(0).from, offset))
+        var list = (forecast && Array.isArray(forecast.list)) ? forecast.list : []
+        if (list.length === 0) {
+            return
+        }
 
         var limitMsDifference = 1000 * 60 * 60 * 54 // 2.25 days
-
-        var dateFrom = now
-        var dateTo = now
+        var firstFromMs = list[0].dt * 1000
         var sunriseMs = currentWeatherModel.sunRise ? currentWeatherModel.sunRise.getTime() : 0
         var sunsetMs = currentWeatherModel.sunSet ? currentWeatherModel.sunSet.getTime() : 0
-        var dayMidMs = (sunriseMs + sunsetMs) / 2
-        var dayMs = 86400000
 
-        for (var i = 0; i < xmlModelHourByHour.count; i++) {
-            var obj = xmlModelHourByHour.get(i)
-            dateFrom = new Date(convertToLocalTime(xmlModelHourByHour.get(i).from + "Z", offset * 1000))
-            dateTo = new Date(convertToLocalTime(xmlModelHourByHour.get(i).to + "Z", offset * 1000))
-            if (i === 0) {
-                var firstFromMs = dateFrom.getTime()
+        for (var i = 0; i < list.length; i++) {
+            var item = list[i]
+            if (!item || !item.main || item.dt === undefined) {
+                continue
             }
-            var dayShift = dayMs * Math.round((dateFrom.getTime() - dayMidMs) / dayMs)
-            var isDaytime = (dateFrom.getTime() >= sunriseMs + dayShift) && (dateFrom.getTime() < sunsetMs + dayShift)
-        dbgprint("DATEFROM\t" + obj.from + "\t\t" + dateFrom  + "\t\t" +  dateFrom.toUTCString())
-        dbgprint("DATETO\t" + obj.to + "\t\t" + dateTo  + "\t\t" +  dateTo.toUTCString())
-        dbgprint(dateTo + "\t\t" + new Date(dateTo).getTime()  + "\t\t" + firstFromMs  + "\t\t" + (new Date(dateTo).getTime() - firstFromMs)  + "\t\t" + limitMsDifference )
-        // dbgprint("dateFrom = " + dateFrom.toUTCString()  + "\tSunrise = " + sunrise1.toUTCString() + "\tSunset = " + sunset1.toUTCString() + "\t" + (isDaytime ? "isDay" : "isNight"))
-            if (obj.precipitation && obj.precipitation !== "no" && obj.precipitation !== 0) {
-                var prec = parseFloat(obj.precipitation) || 1
-            } else {
-                var prec = 0
-            }
-            // if (obj.precipitationProbability !== 0) {
-            //     var prec = obj.precipitationValue
-            // } else {
-            //     var prec = 0
-            // }
-            // var prec = obj.precipitationAvg
-            // if ((typeof(prec) === "string")  && (prec === "")) {
-            //     prec = 0
-            // }
+            var fromMs = item.dt * 1000
+            var toMs = (item.dt + 3 * 3600) * 1000
+            var dateFrom = new Date(fromMs)
+            var dateTo = new Date(toMs)
+            var isDaytime = (item.sys && (item.sys.pod === "d" || item.sys.pod === "n"))
+                ? (item.sys.pod === "d")
+                : computeIsDaytime(fromMs, sunriseMs, sunsetMs)
+
+            var prec = extractPrecipMm(item)
+            var wind = item.wind || {}
+            var weatherArr = Array.isArray(item.weather) ? item.weather : []
+            var iconName = (weatherArr.length > 0 && weatherArr[0].id !== undefined) ? String(weatherArr[0].id) : ""
 
             meteogramModel.append({
                 from: dateFrom,
                 to: dateTo,
                 isDaytime: isDaytime,
-                temperature: parseFloat(obj.temperature),
-                                precipitationAvg: parseFloat(prec),
-                                precipitationLabel: "",
-                                // precipitationMax: parseFloat(prec),
-                                windDirection: parseFloat(obj.windDirection),
-                                windSpeedMps: parseFloat(obj.windSpeedMps),
-                                pressureHpa: parseFloat(obj.pressureHpa),
-                                iconName: obj.iconName
+                temperature: toFiniteNumber(item.main.temp, 0),
+                precipitationAvg: prec,
+                precipitationLabel: "",
+                windDirection: toFiniteNumber(wind.deg, 0),
+                windSpeedMps: toFiniteNumber(wind.speed, 0),
+                pressureHpa: toFiniteNumber(item.main.pressure, 0),
+                iconName: iconName
             })
-            if (new Date(dateTo).getTime() - firstFromMs > limitMsDifference) {
-                dbgprint('breaking')
+
+            if (toMs - firstFromMs > limitMsDifference) {
                 break
             }
         }
-        /*
-
-
-
-
-
-        dbgprint2(now +"        " + offset +"        " + currentPlace.timezoneOffset)
-
-
-
-        dbgprint(obj.from + "\t" + UnitUtils.convertDate(new Date(obj.from), main.timezoneType, offset) + "\t" + dateFrom + "\t" + UnitUtils.convertDate(dateFrom, main.timezoneType, offset))
-
-
-
-        if (dateFrom >= sunrise1) {
-            if (dateFrom < sunset1) {
-                isDaytime = true
-            } else {
-                sunrise1.setDate(sunrise1.getDate() + 1)
-                sunset1.setDate(sunset1.getDate() + 1)
-                isDaytime = false
-            }
-        }
-
-        }
-
-
-        /*
-        for (var i = 0; i < xmlModelHourByHour.count; i++) {
-            var obj = xmlModelHourByHour.get(i)
-            //dateFrom = convertToLocalTime(obj.from, currentPlace.timezoneOffset)
-            // dateTo = convertToLocalTime(obj.to, currentPlace.timezoneOffset)
-
-            dateFrom = UnitUtils.convertDate(new Date(obj.from), main.timezoneType, offset)
-            dateTo = UnitUtils.convertDate(new Date(obj.to), main.timezoneType, offset)
-
-            dbgprint("obj.from=" + obj.from + "\tobj.to=" + obj.to + "\tdateFrom = " + dateFrom.toUTCString() + "\tSunrise = " + sunrise1.toUTCString() + "\tSunset = " + sunset1.toUTCString() + "\t" + (isDaytime ? "isDay" : "isNight"))
-
-            if (now > dateTo) {
-                continue
-            }
-
-            if (dateFrom <= now && now <= dateTo) {
-                // dbgprint('foundNow')
-                dateFrom = now
-            }
-
-
-            // dbgprint("dateFrom = " + dateFrom.toUTCString() + "\tSunrise = " + sunrise1.toUTCString() + "\tSunset = " + sunset1.toUTCString())
-
-
-            // dbgprint(isDaytime ? "isDay\n" : "isNight\n")
-            // dbgprint2(new Date(Date.parse(obj.from)))
-            dbgprint("DateFrom=" + dateFrom.toISOString() + "\tLocal Time=" + UnitUtils.convertDate(dateFrom,2,currentPlace.timezoneOffset).toTimeString() + "\t Sunrise=" + sunrise1.toTimeString() + "\tSunset=" + sunset1.toTimeString())
-
-            if (firstFromMs === null) {
-                firstFromMs = new Date(dateFrom).getTime()
-            }
-
-
-        }
-*/
         dbgprint('meteogramModel.count = ' + meteogramModel.count)
-
     }
 
-    function convertToLocalTime(dateString, timezoneOffset) {
-        if ((dateString instanceof Date) || (typeof dateString === 'string'))  {
-            dateString = Date.parse(dateString)
-        }
-
-        return new Date(dateString + timezoneOffset)
-    }
     function composeNextDayTitle(date) {
-        dbgprint2("composeNextDayTitle    " + date)
         return Qt.locale().dayName(date.getDay(), Locale.ShortFormat) + ' ' + date.getDate() + '/' + (date.getMonth() + 1)
     }
 
@@ -516,144 +458,21 @@ dbgprint2("***************************************************")
     }
 
     function getCreditLink(placeIdentifier) {
-        return 'http://openweathermap.org/city/' + placeIdentifier
-    }
-
-    function reloadMeteogramImage(placeIdentifier) {
-        main.overviewImageSource = ''
+        return 'https://openweathermap.org/city/' + placeIdentifier
     }
 
     function getTimeZoneName() {
-        dbgprint2("getTimeZoneName")
         switch (timezoneType) {
-            case 0:
-                currentPlace.timezoneShortName = getLocalTimeZone()
-                break
-            case 1:
-                currentPlace.timezoneShortName =  i18n("UTC")
-                break
-            case 2:
-                currentPlace.timezoneShortName = getLocalTimeZone()
-                break
+        case 0:
+            currentPlace.timezoneShortName = main.getLocalTimeZone()
+            break
+        case 1:
+            currentPlace.timezoneShortName = i18n("UTC")
+            break
+        case 2:
+            currentPlace.timezoneShortName = formatUtcOffsetName(parseInt(currentPlace.timezoneOffset, 10) || 0)
+            break
         }
-        dbgprint("timezoneName changed to:" + currentPlace.timezoneShortName)
-    }
-
-    function localTime(date){
-        let t = Date.parse(date) + parseInt(currentPlace.timezoneOffset)
-        return new Date(t)
-    }
-    function formatTime(ISOdate) {
-        return ISOdate.substr(11,5)
-    }
-
-    function loadCompleted() {
-        main.loadingDataComplete = true
-        dataLoadedFromInternet()
-    }
-
-    XmlListModel {
-        id: xmlModelCurrent
-        query: "/current"
-
-        XmlListModelRole { name: "temperature"; elementName: "temperature"; attributeName: "value" }
-        XmlListModelRole { name: "iconName"; elementName: "weather"; attributeName: "number" }
-        XmlListModelRole { name: "humidity"; elementName: "humidity"; attributeName: "value" }
-        XmlListModelRole { name: "pressureHpa"; elementName: "pressure"; attributeName: "value" }
-        XmlListModelRole { name: "windSpeedMps"; elementName: "wind/speed"; attributeName: "value" }
-        XmlListModelRole { name: "windDirection"; elementName: "wind/direction"; attributeName: "value" }
-        XmlListModelRole { name: "cloudiness"; elementName: "clouds"; attributeName: "value" }
-        XmlListModelRole { name: "updated"; elementName: "lastupdate"; attributeName: "value" }
-        XmlListModelRole { name: "rise"; elementName: "city/sun"; attributeName: "rise" }
-        XmlListModelRole { name: "set"; elementName: "city/sun"; attributeName: "set" }
-        XmlListModelRole { name: "cityName"; elementName: "city"; attributeName: "name"  }
-        XmlListModelRole { name: "timezoneOffset"; elementName: "city/timezone" }
-
-        function get(i) {
-            var o = {}
-            for (var j = 0; j < roles.length; ++j)
-            {
-                o[roles[j].name] = data(index(i,0), Qt.UserRole + j)
-            }
-            return o
-        }
-    }
-    onXmlModelCurrentStatusChanged: {
-        if (xmlModelCurrent.status == XmlListModel.Error) {
-            reportXmlError(xmlModelCurrent.errorString())
-        }
-        if (xmlModelCurrent.status != XmlListModel.Ready) {
-            return
-        } else {
-            dbgprint("***xmlModelCurrent Done***")
-        }
-    }
-
-
-    XmlListModel {
-        id: xmlModelLongTerm
-        query: '/weatherdata/forecast/time'
-        XmlListModelRole { name: "date"; elementName: ""; attributeName: "day"  }
-        XmlListModelRole { name: "temperatureMorning"; elementName: "temperature"; attributeName: "morn"  }
-        XmlListModelRole { name: "temperatureDay"; elementName: "temperature"; attributeName: "day"  }
-        XmlListModelRole { name: "temperatureEvening"; elementName: "temperature"; attributeName: "eve"  }
-        XmlListModelRole { name: "temperatureNight"; elementName: "temperature"; attributeName: "night"  }
-        XmlListModelRole { name: "iconName"; elementName: "symbol"; attributeName: "number"  }
-        XmlListModelRole { name: "windDirection"; elementName: "windDirection"; attributeName: "deg"  }
-        XmlListModelRole { name: "windSpeedMps"; elementName: "windSpeed"; attributeName: "mps"  }
-        XmlListModelRole { name: "pressureHpa"; elementName: "pressure"; attributeName: "value"  }
-
-        function get(i) {
-            var o = {}
-            for (var j = 0; j < roles.length; ++j)
-            {
-                o[roles[j].name] = data(index(i,0), Qt.UserRole + j)
-            }
-            return o
-        }
-    }
-    onXmlModelLongTermStatusChanged: {
-        if (xmlModelLongTerm.status == XmlListModel.Error) {
-            reportXmlError(xmlModelLongTerm.errorString())
-        }
-        if (xmlModelLongTerm.status != XmlListModel.Ready) {
-            return
-        } else {
-            dbgprint("***xmlModelLongTerm Done***")
-        }
-    }
-
-    XmlListModel {
-        id: xmlModelHourByHour
-        query: '/weatherdata/forecast/time'
-        XmlListModelRole { name: "from"; elementName: ""; attributeName: "from"  }
-        XmlListModelRole { name: "to"; elementName: ""; attributeName: "to"  }
-        XmlListModelRole { name: "temperature"; elementName: "temperature"; attributeName: "value"  }
-        XmlListModelRole { name: "iconName"; elementName: "symbol"; attributeName: "number"  }
-        XmlListModelRole { name: "windDirection"; elementName: "windDirection"; attributeName: "deg"  }
-        XmlListModelRole { name: "windSpeedMps"; elementName: "windSpeed"; attributeName: "mps"  }
-        XmlListModelRole { name: "pressureHpa"; elementName: "pressure"; attributeName: "value"  }
-        XmlListModelRole { name: "precipitation"; elementName: "precipitation"; attributeName: "probability"  }
-        // XmlListModelRole { name: "precipitationChance"; elementName: "precipitation"; attributeName: "probability"  }
-
-        function get(i) {
-            var o = {}
-            for (var j = 0; j < roles.length; ++j)
-            {
-                o[roles[j].name] = data(index(i,0), Qt.UserRole + j)
-            }
-            return o
-        }
-    }
-    onXmlModelHourByHourStatusChanged: {
-        dbgprint("xmlModelHourByHour: " + xmlModelHourByHour.status)
-        if (xmlModelHourByHour.status == XmlListModel.Error) {
-            reportXmlError(xmlModelHourByHour.errorString())
-        }
-        if (xmlModelHourByHour.status != XmlListModel.Ready) {
-            return
-        } else {
-            dbgprint("***xmlModelHourByHour Done***")
-        }
+        dbgprint("timezoneName changed to: " + currentPlace.timezoneShortName)
     }
 }

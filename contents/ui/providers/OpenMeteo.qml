@@ -17,6 +17,35 @@ Item {
 
     property bool weatherDataFlag: false
     property bool sunRiseSetFlag: false
+    property var activeXhrs: []
+
+    function abortRequests() {
+        var xhrs = activeXhrs || []
+        activeXhrs = []
+        for (var i = 0; i < xhrs.length; i++) {
+            try {
+                if (xhrs[i] && typeof xhrs[i].abort === 'function') {
+                    xhrs[i].abort()
+                }
+            } catch (e) {
+            }
+        }
+    }
+
+    function parseUtcIso(s) {
+        if (!s || typeof s !== 'string') {
+            return new Date(NaN)
+        }
+        var str = s
+        if (!/[zZ]|[+\-]\d{2}:\d{2}$/.test(str)) {
+            if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(str)) {
+                str += ":00Z"
+            } else {
+                str += "Z"
+            }
+        }
+        return new Date(str)
+    }
 
     // onHourSpanOmChanged: {
     //     dbgprint2('Hour Span changed')
@@ -52,7 +81,8 @@ Item {
         }
         dbgprint("Downloading Weather Data from: " + weatherURL)
         var xhr1 = DataLoader.fetchJsonFromInternet(weatherURL, successWeather, onFetchFailed)
-        return [xhr1]
+        activeXhrs = [xhr1]
+        return activeXhrs
 
         function successWeather(jsonString) {
             var readingsArray = JSON.parse(jsonString)
@@ -71,7 +101,7 @@ Item {
             let offset = 0
             switch (main.timezoneType) {
                 case (0):
-                    offset = dataSource.data["Local"]["Offset"]
+                    offset = main.getLocalOffsetSec()
                     break;
                 case (1):
                     offset = 0
@@ -81,11 +111,9 @@ Item {
                     break;
             }
 
-            if ((readingsArray.daily !== undefined)) {
-
-
-                currentWeatherModel.sunRise = new Date(readingsArray.daily.sunrise[0] + "+00:00")
-                currentWeatherModel.sunSet = new Date(readingsArray.daily.sunset[0] + "+00:00")
+            if (readingsArray.daily && Array.isArray(readingsArray.daily.sunrise) && Array.isArray(readingsArray.daily.sunset) && readingsArray.daily.sunrise.length > 0 && readingsArray.daily.sunset.length > 0) {
+                currentWeatherModel.sunRise = parseUtcIso(readingsArray.daily.sunrise[0])
+                currentWeatherModel.sunSet = parseUtcIso(readingsArray.daily.sunset[0])
 
                 currentWeatherModel.sunRiseTime = UnitUtils.convertDate(currentWeatherModel.sunRise, main.timezoneType, offset).toTimeString()
                 currentWeatherModel.sunSetTime = UnitUtils.convertDate(currentWeatherModel.sunSet, main.timezoneType, offset).toTimeString()
@@ -119,11 +147,8 @@ Item {
             var nfCurrentTime = UnitUtils.convertDate(new Date(currentWeather.time), 2, currentPlace.timezoneOffset)
             var nfCurrentTime2 = UnitUtils.convertDate(new Date(readingsArray.current.time), 2, currentPlace.timezoneOffset * 2)
             var nfCurrentTimeString = UnitUtils.convertDate(new Date(currentWeather.time), 2, currentPlace.timezoneOffset).toTimeString()
-            var nfCurrentTimeGMT = new Date(readingsArray.current.time)
-            var nfCurrentTimeRAW = readingsArray.current.time
-            var nfIndex = nfCurrentTimeGMT.getHours()
-            // var futureWeatherTemp = readingsArray.hourly.temperature_2m
-            // var futureWeatherCond = readingsArray.hourly.weather_code
+            var nfCurrentTimeGMT = parseUtcIso(readingsArray.current.time)
+            var nfIndex = Math.min(nfCurrentTimeGMT.getUTCHours(), Math.max(0, futureWeather.temperature_2m.length - 2))
             currentWeatherModel.iconName = currentWeather["weather_code"] + 1
             currentWeatherModel.windDirection = currentWeather["wind_direction_10m"]
             currentWeatherModel.windSpeedMps = currentWeather["wind_speed_10m"]
@@ -177,8 +202,8 @@ Item {
             // dbgprint("Updated=" + readingsArray.hourly.time[0] + "\t" + currentWeatherModel.sunRise + "\t" + currentWeatherModel.sunSet)
             // dbgprint("Updated=" + updated/1000 + "\t" + sunRise/1000 + "\t" + sunSet/1000)
             // dbgprint("Updated=" + updated/1000 + "\t" + (updated > sunRise) + "\t" + (updated < sunSet))
-            let sunRise = new Date(readingsArray.daily.sunrise[0])
-            let sunSet = new Date(readingsArray.daily.sunset[0])
+            let sunRise = parseUtcIso(readingsArray.daily.sunrise[0])
+            let sunSet = parseUtcIso(readingsArray.daily.sunset[0])
             let updated = nfCurrentTimeGMT
             currentWeatherModel.isDay = ((updated > sunRise) && (updated < sunSet)) ? 0 : 1
 
@@ -207,7 +232,7 @@ Item {
             let offset = 0
             switch (main.timezoneType) {
                 case (0):
-                    offset = dataSource.data["Local"]["Offset"]
+                    offset = main.getLocalOffsetSec()
                     break;
                 case (1):
                     offset = 0
@@ -218,30 +243,29 @@ Item {
             }
 
             var localOffset = Math.abs(currentPlace.timezoneOffset / 3600)
-            // dbgprint2("localOffset:" + localOffset)
             let wd = readingsArray.hourly
-            let wdPtr = Math.round(localOffset) //Math.abs(currentPlace.timezoneOffset / 3600) // 0 | 3 | 23
-            // Math.abs(currentPlace.timezoneOffset / 3600)
-            // let currentPlace.timezoneOffset = readingsArray.utc_offset_seconds
-            // let omPtr = 8
-            var localTime =  UnitUtils.convertDate(new Date(wd.time[wdPtr] + ":00Z"), 2, currentPlace.timezoneOffset)
-            var displayTime = UnitUtils.convertDate(new Date(wd.time[wdPtr] + ":00Z"), main.timezoneType, offset)
+            if (!wd || !Array.isArray(wd.time) || wd.time.length === 0) {
+                dbgprint("nextDaysModel Count: 0")
+                return
+            }
+            let wdPtr = Math.min(Math.round(localOffset), wd.time.length - 1)
+            var localTime =  UnitUtils.convertDate(parseUtcIso(wd.time[wdPtr]), 2, currentPlace.timezoneOffset)
+            var displayTime = UnitUtils.convertDate(parseUtcIso(wd.time[wdPtr]), main.timezoneType, offset)
             while ((wdPtr < wd.time.length) && ((displayTime.getHours() - 3) % 6 ) != 0) {
-
                 wdPtr++
-                //omPtr++
-                displayTime = UnitUtils.convertDate(new Date(wd.time[wdPtr]), main.timezoneType, offset)
+                if (wdPtr >= wd.time.length) {
+                    break
+                }
+                displayTime = UnitUtils.convertDate(parseUtcIso(wd.time[wdPtr]), main.timezoneType, offset)
             }
             let x = 0
             let y = 0
             let nextDaysData = blankObject()
             let airTemp = -999
 
-            let srasPtr = parseInt(wdPtr / 24)
-            var sunrise1 = UnitUtils.convertDate(new Date(readingsArray.daily.sunrise[srasPtr] + ":00Z"), 2, currentPlace.timezoneOffset)
-            // new Date(readingsArray.daily.sunrise[srasPtr] + ":00Z")
-            // // UnitUtils.convertDate(currentWeatherModel.sunRise,2,currentPlace.timezoneOffset)
-            var sunset1 = UnitUtils.convertDate(new Date(readingsArray.daily.sunset[srasPtr] + ":00Z"), 2, currentPlace.timezoneOffset)
+            let srasPtr = Math.min(parseInt(wdPtr / 24), readingsArray.daily.sunrise.length - 1)
+            var sunrise1 = UnitUtils.convertDate(parseUtcIso(readingsArray.daily.sunrise[srasPtr]), 2, currentPlace.timezoneOffset)
+            var sunset1 = UnitUtils.convertDate(parseUtcIso(readingsArray.daily.sunset[srasPtr]), 2, currentPlace.timezoneOffset)
             // new Date(readingsArray.daily.sunset[srasPtr] + ":00Z")
             // UnitUtils.convertDate(currentWeatherModel.sunSet,2,currentPlace.timezoneOffset)
             // var targetTime = new Date(wd.time[wdPtr])
@@ -302,7 +326,7 @@ Item {
             let offset = 0
             switch (main.timezoneType) {
                 case (0):
-                    offset = dataSource.data["Local"]["Offset"]
+                    offset = main.getLocalOffsetSec()
                     break;
                 case (1):
                     offset = 0
@@ -316,14 +340,14 @@ Item {
             meteogramModel.clear()
 
             var dateFrom = parseISOString(readingsArray.current.time + ":00Z")
-            var dateFromRaw = new Date(readingsArray.current.time)
+            var dateFromRaw = parseUtcIso(readingsArray.current.time)
             // dbgprint2("current time:" + readingsArray.current.time + ":00Z")
             var sunrise1 = UnitUtils.convertDate(currentWeatherModel.sunRise,2,currentPlace.timezoneOffset)
             var sunset1 = UnitUtils.convertDate(currentWeatherModel.sunSet,2,currentPlace.timezoneOffset)
             dbgprint("Sunrise \t(GMT)" + new Date(currentWeatherModel.sunRise).toTimeString() + "\t(LOCAL)" + sunrise1.toTimeString())
             dbgprint("Sunset \t(GMT)" + new Date(currentWeatherModel.sunSet).toTimeString() + "\t(LOCAL)" + sunset1.toTimeString())
 
-            var hourFrom = dateFromRaw.getHours()
+            var hourFrom = dateFromRaw.getUTCHours()
             var hourFromRound = Math.round(hourFrom)
 
             var localOffset = Math.abs(currentPlace.timezoneOffset / 3600)
@@ -337,8 +361,12 @@ Item {
             var precipitation_unit = readingsArray.hourly_units["precipitation"]
             var counter = 0
 
-                while (i < main.hourSpanOm + 1 + hourFromRound) { // readingsArray.hourly.time[i] / 72 / 65
-                    var obj = readingsArray.hourly
+                var obj = readingsArray.hourly
+                if (!obj || !Array.isArray(obj.time)) {
+                    main.loadingDataComplete = true
+                    return
+                }
+                while ((i < main.hourSpanOm + 1 + hourFromRound) && (i < obj.time.length)) {
                     var dateTo = parseISOString(obj.time[i] + ":00Z")
                     var isDaytime = (dateTo > sunrise1) && (dateTo < sunset1) ? true : false
                     var wd = obj.wind_direction_10m[i]
@@ -410,10 +438,6 @@ Item {
             let sign = (seconds >= 0) ? "+" : "-"
             return(sign + hrs + ":" + mins)
         }
-    }
-
-    function reloadMeteogramImage(placeIdentifier) {
-        main.overviewImageSource = ""
     }
 
     function windDirection(bearing) {

@@ -19,8 +19,6 @@ import org.kde.plasma.components 3.0 as PlasmaComponents
 import org.kde.plasma.core 2.0 as PlasmaCore
 import QtQuick.Layouts
 import org.kde.plasma.plasmoid
-import Qt5Compat.GraphicalEffects
-import org.kde.kirigami as Kirigami
 
 
 Loader {
@@ -47,8 +45,8 @@ Loader {
 
     Layout.fillWidth: compactRepresentation.vertical
     Layout.fillHeight: !compactRepresentation.vertical
-    Layout.minimumWidth: item.Layout.minimumWidth
-    Layout.minimumHeight: item.Layout.minimumHeight
+    Layout.minimumWidth: item ? (item as Item).Layout.minimumWidth : 0
+    Layout.minimumHeight: item ? (item as Item).Layout.minimumHeight : 0
 
     Component {
         id: compactItem
@@ -76,13 +74,8 @@ Loader {
                 when: !loadingDataComplete
 
                 PropertyChanges {
-                    target: busyIndicator
-                    visible: true
-                    running: true
-                }
-
-                PropertyChanges {
-                    target: compactItem
+                    busyIndicator.visible: true
+                    busyIndicator.running: true
                 }
             }
         ]
